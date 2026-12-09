@@ -2,8 +2,10 @@
 //! Most run in-process via `crate::fast::try_run` (zero Windows process-spawn overhead);
 //! commands that spawn children or are invoked externally via `FLASH_SH_APPLET=1` enter here.
 pub mod awk;
+pub mod bc;
 pub mod diff;
 pub mod find;
+pub mod fs_meta;
 pub mod fs_ops;
 pub mod grep;
 pub mod jq;
@@ -12,21 +14,54 @@ pub mod small;
 pub mod sums;
 pub mod sys_ops;
 pub mod text;
+pub mod text_ops;
 pub mod xargs;
 
 const BUILTIN_APPLETS: &[&str] = &[
     // Text & stream utilities (self-written, in-process capable)
     "cat", "head", "tail", "wc", "sort", "uniq", "cut", "tr", "seq", "tee", "tac", "paste",
     "comm", "nl", "fold", "base64", "join", "split", "od", "expr", "yes", "shuf", "basename",
-    "dirname", "sed",
+    "dirname", "sed", "rev", "column", "strings", "hexdump", "xxd", "dos2unix", "unix2dos",
     // Filesystem utilities (self-written, in-process capable)
     "mkdir", "rm", "rmdir", "cp", "mv", "touch", "ls", "ln", "realpath", "mktemp", "du",
+    "stat", "readlink", "chmod", "chown", "chgrp", "install", "tree",
     // System & time utilities (self-written)
     "env", "date", "sleep", "printenv", "uname", "whoami",
     // Core specialized applets
     "awk", "gawk", "diff", "cygpath", "grep", "egrep", "fgrep", "find", "xargs",
-    "md5sum", "sha256sum", "timeout", "jq", "nproc", "cmp",
+    "md5sum", "sha256sum", "timeout", "jq", "nproc", "cmp", "file",
 ];
+
+/// An applet that needs nothing but the argv, the working directory and the output handles.
+pub(crate) type StatelessFn = fn(&[String], &crate::shell::Io, &std::path::Path) -> i32;
+
+/// Applets runnable in-process from both the fast path and the multi-call entry point.
+/// Everything dispatched here is stateless by construction, so `is_stateless_applet`,
+/// `try_run` and the external `FLASH_SH_APPLET` entry share one list.
+pub(crate) const STATELESS_APPLETS: &[(&str, StatelessFn)] = &[
+    // File metadata utilities
+    ("stat", fs_meta::stat),
+    ("readlink", fs_meta::readlink),
+    ("chmod", fs_meta::chmod),
+    ("chown", fs_meta::chown),
+    ("chgrp", fs_meta::chgrp),
+    ("install", fs_meta::install),
+    ("tree", fs_meta::tree),
+    ("file", fs_meta::file_cmd),
+    // Text inspection utilities
+    ("rev", text_ops::rev),
+    ("column", text_ops::column),
+    ("strings", text_ops::strings),
+    ("hexdump", text_ops::hexdump),
+    ("xxd", text_ops::xxd),
+    ("dos2unix", text_ops::dos2unix),
+    ("unix2dos", text_ops::unix2dos),
+    ("bc", bc::bc),
+];
+
+pub(crate) fn stateless(name: &str) -> Option<StatelessFn> {
+    STATELESS_APPLETS.iter().find(|(n, _)| *n == name).map(|(_, f)| *f)
+}
 
 /// Applets that only stand in when the real program is not on PATH (a minimal jq must never
 /// shadow a real one). `FLASH_SH_JQ=builtin` forces flash-sh's own.
@@ -35,7 +70,7 @@ pub fn path_first(name: &str) -> bool {
 }
 
 pub fn has(name: &str) -> bool {
-    BUILTIN_APPLETS.contains(&name)
+    stateless(name).is_some() || BUILTIN_APPLETS.contains(&name)
 }
 
 pub fn names() -> Vec<&'static str> {
@@ -50,6 +85,9 @@ pub fn run(args: Vec<String>) -> i32 {
     let rest: Vec<String> = args[1..].to_vec();
     let io = crate::shell::Io::from_std();
     let cwd = std::env::current_dir().unwrap_or_default();
+    if let Some(f) = stateless(&name) {
+        return f(&rest, &io, &cwd);
+    }
     match name.as_str() {
         "grep" => grep::main(rest),
         "egrep" => grep::main(std::iter::once("-E".to_string()).chain(rest).collect()),

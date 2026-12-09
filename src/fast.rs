@@ -44,7 +44,9 @@ pub fn is_stateless_applet(name: &str, args: &[String]) -> bool {
         | "basename" | "dirname" | "yes" | "mkdir" | "rm" | "rmdir" | "cp" | "mv" | "touch"
         | "ls" | "ln" | "realpath" | "mktemp" | "du" | "date" | "uname" | "whoami" | "sed"
         | "grep" | "egrep" | "fgrep" | "diff" | "cygpath" | "md5sum"
-        | "sha256sum" | "nproc" | "cmp" => true,
+        | "sha256sum" | "nproc" | "cmp" | "stat" | "readlink" | "chmod" | "chown" | "chgrp"
+        | "install" | "tree" | "file" | "rev" | "column" | "strings" | "hexdump" | "xxd"
+        | "dos2unix" | "unix2dos" | "bc" => true,
         "awk" | "gawk" => !awk_needs_shell_env(args),
         "jq" => !jq_needs_shell_env(args),
         "find" => !find_needs_subprocess(args),
@@ -55,6 +57,10 @@ pub fn is_stateless_applet(name: &str, args: &[String]) -> bool {
 /// Run a stateless built-in applet without needing a `&Shell` reference.
 pub fn try_run_stateless(argv: &[String], cwd: &Path, tz: Option<&str>, io: &Io) -> Option<i32> {
     let args = &argv[1..];
+    // every applet listed in `applets::STATELESS_APPLETS` is stateless by construction
+    if let Some(f) = crate::applets::stateless(argv[0].as_str()) {
+        return Some(f(args, io, cwd));
+    }
     match argv[0].as_str() {
         // Text utilities
         "cat" => Some(text::cat(args, io, cwd)),
