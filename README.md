@@ -15,16 +15,18 @@ Built as the open-source native shell interpreter behind the `fl-bash` plugin in
 ## Highlights
 
 - **Single static binary (~1.66 MB)**: Only **18** normal Rust crate dependencies on `x86_64-pc-windows-gnu` (all permissive MIT / Apache-2.0 / Unlicense; zero uutils, ICU4X, MinGW runtime DLLs, or network DLLs).
-  - Standard stable release build (`cargo build --release`): ~2.3 MB
+  - Standard stable release build (`cargo build --release`): ~2.4 MB (`2,519,040 B` in `v1.1.0`, which adds the calculator, archive and system-reporting applets)
   - Nightly `build-std` size-optimized build (`BUILD_STD=1 ./build-dist.sh`): **1.66 MB** (`1,739,776 B` in `v1.0.1`)
 - **Bash-compatible subset**: pipelines, redirections, heredocs & here-strings, process substitution `<(cmd)`, command substitution `$(...)`, parameter expansion (`${var:-x}`, `${#v}`, `${v%x}`, `${v//a/b}`, `${v:1:2}`), arithmetic `$((...))`, indexed & associative arrays, functions & `local`, `[[ ]]` with `=~`, `trap`, `set -euo pipefail`, `shopt`, `read` (peek + deferred-drain without over-reading pipes/files), `mapfile` / `readarray`, `eval`, `source`, `getopts`, `time`.
 - **All-in-process built-in applets** (zero subprocess overhead for standard text/file pipelines):
-  - Text & stream: `sed` (`regex::bytes` + iterative heap-stack backref VM, GBK/raw-byte safe), `awk` / `gawk` (POSIX + common gawk extensions, raw-byte / GBK safe), `grep` / `egrep` / `fgrep`, `jq` (1.7 subset, 181/181 tests), `diff` (Myers), `sort` (Schwartzian key sort), `uniq`, `cut`, `tr`, `wc`, `head`, `tail`, `tac`, `paste`, `comm`, `nl`, `fold`, `join`, `split`, `od`, `shuf`, `cat`, `tee`, `seq`, `expr`, `yes`.
-  - Filesystem & system: `ls`, `find`, `xargs`, `cp`, `mv`, `rm`, `mkdir`, `rmdir`, `touch`, `ln`, `realpath`, `basename`, `dirname`, `cygpath`, `mktemp`, `du`, `cmp`, `base64`, `md5sum`, `sha256sum`, `date` (GNU `-d` & IANA `TZ`), `sleep`, `env`, `printenv`, `uname`, `whoami`, `nproc`, `timeout`.
+  - Text & stream: `sed` (`regex::bytes` + iterative heap-stack backref VM, GBK/raw-byte safe), `awk` / `gawk` (POSIX + common gawk extensions, raw-byte / GBK safe), `grep` / `egrep` / `fgrep`, `jq` (1.7 subset, 181/181 tests), `diff` (Myers), `sort` (Schwartzian key sort), `uniq`, `cut`, `tr`, `wc`, `head`, `tail`, `tac`, `paste`, `comm`, `nl`, `fold`, `join`, `split`, `od`, `shuf`, `cat`, `tee`, `seq`, `expr`, `yes`, `rev`, `column`, `strings`, `hexdump`, `xxd`, `dos2unix` / `unix2dos`, `patch` (unified, context and normal diffs).
+  - Filesystem & system: `ls`, `find`, `xargs`, `cp`, `mv`, `rm`, `mkdir`, `rmdir`, `touch`, `ln`, `realpath`, `basename`, `dirname`, `cygpath`, `mktemp`, `du`, `cmp`, `base64`, `md5sum`, `sha256sum`, `date` (GNU `-d` & IANA `TZ`), `sleep`, `env`, `printenv`, `uname`, `whoami`, `nproc`, `timeout`, plus `stat`, `readlink`, `chmod`, `chown`, `chgrp`, `install`, `tree`, `file`, `hostname`, `uptime`, `free`, `df` and the reporting tools `ps`, `pgrep`, `pkill`, `lsof`, `netstat`, `nc` (90 applets in total).
+  - Interpretation, encodings & compression: `bc` (arbitrary-precision desk calculator with the `-l` math library), `iconv` (UTF-8/16/32, UCS-2, Latin-1, CP1252/CP437/CP850, ASCII), `gzip` / `gunzip` / `zcat` and `zip` / `unzip`, all on a self-written CRC32 + DEFLATE/inflate (no compression crate).
 - **Windows-first ergonomics & process isolation**:
   - Automatic POSIX/Windows path bridging (`/c/x` ↔ `C:\x`, `~`, `/tmp`, `/dev/null`, `/dev/zero`, `/dev/urandom`).
   - Windows Job Object process-tree cleanup on `--timeout`, Ctrl+C, or parent death (zero orphan grandchildren).
   - Pre-warmed one-shot worker mode (`--standby`, with `FSHR` readiness handshake + `FSH1` frame protocol and stdin redirected to `NUL` / `/dev/null`) to cut repeated Windows cold-start latency while preserving full per-command OS process isolation.
+- **Behaviour checked against GNU on a real machine**: the new applets were compared byte for byte with WSL Debian's coreutils, util-linux, procps, gzip, zip/unzip, patch, GNU diffutils and glibc `iconv`, including exit statuses of every error path tested. Remaining differences are stated in the README and the changelog instead of being papered over: `chmod`/`chown`/`chgrp` map onto Windows ACLs, `df` names drives and has no POSIX inodes, `free`/`uptime` have no page cache or load average on Windows, `ps`/`lsof` can only read what the API exposes, `iconv` refuses code pages it does not carry (GBK, GB18030, Shift_JIS, Big5, KOI8-R), `bc` runtime messages carry `adr=0` rather than a bytecode address, and `gzip` emits fixed-Huffman DEFLATE, so its output is interchangeable with GNU gzip but not byte-identical.
 
 ---
 
@@ -126,7 +128,7 @@ python tests/windows/wintest.py target/release/flash-sh.exe
 # Linux process-isolation & timeout tests
 bash tests/process/run.sh ./target/release/flash-sh
 
-# Bash conformance suite (461 cases vs bash / Git Bash)
+# Bash conformance suite (490 cases vs bash / Git Bash)
 python tests/conformance/run.py target/release/flash-sh --ref /bin/bash
 
 # Full Windows differential suite & benchmarks (PowerShell 5.1 / 7)

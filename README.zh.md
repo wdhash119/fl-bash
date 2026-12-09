@@ -15,16 +15,18 @@
 ## 核心特性
 
 - **单文件静态产物（约 1.66 MB）**：`x86_64-pc-windows-gnu` 目标仅静态链接 **18 个**宽松许可（MIT / Apache-2.0 / Unlicense）Rust crate，零 uutils / ICU4X / MinGW 运行时 DLL，也不链接任何网络 DLL。
-  - 标准 stable 构建（`cargo build --release`）：约 2.3 MB
+  - 标准 stable 构建（`cargo build --release`）：约 2.4 MB（`v1.1.0` 实测 `2,519,040 B`，新增计算器、压缩与系统报告类 applet）
   - Nightly `build-std` 体积优化构建（`BUILD_STD=1 ./build-dist.sh`）：**1.66 MB**（`v1.0.1` 实测 `1,739,776 B`）
 - **高兼容 Bash 语法子集**：管道、重定向、Heredoc 与 Here-string、进程替换 `<(cmd)`、命令替换 `$(...)`、参数展开（`${var:-x}` / `${#v}` / `${v%x}` / `${v//a/b}` / `${v:1:2}`）、算术展开 `$((...))`、索引与关联数组、函数与 `local`、`[[ ]]` 与 `=~` 正则、`trap`、`set -euo pipefail`、`shopt`、`read`（无过读管道/文件）、`mapfile` / `readarray`、`eval`、`source`、`getopts`、`time`。
 - **全内置就地执行 Applet**（常用文本/文件管道不再反复创建子进程）：
-  - 文本与流处理：`sed`（`regex::bytes` + 迭代堆栈回溯 VM，原生 GBK/原始字节安全）、`awk` / `gawk`（POSIX + 常用 gawk 扩展，原始字节/GBK 安全）、`grep` / `egrep` / `fgrep`、`jq`（1.7 子集，181/181 用例通过）、`diff`（Myers）、`sort`（Schwartzian 键排序）、`uniq`、`cut`、`tr`、`wc`、`head`、`tail`、`tac`、`paste`、`comm`、`nl`、`fold`、`join`、`split`、`od`、`shuf`、`cat`、`tee`、`seq`、`expr`、`yes`。
-  - 文件系统与系统工具：`ls`、`find`、`xargs`、`cp`、`mv`、`rm`、`mkdir`、`rmdir`、`touch`、`ln`、`realpath`、`basename`、`dirname`、`cygpath`、`mktemp`、`du`、`cmp`、`base64`、`md5sum`、`sha256sum`、`date`（支持 GNU `-d` 与 IANA `TZ`）、`sleep`、`env`、`printenv`、`uname`、`whoami`、`nproc`、`timeout`。
+  - 文本与流处理：`sed`（`regex::bytes` + 迭代堆栈回溯 VM，原生 GBK/原始字节安全）、`awk` / `gawk`（POSIX + 常用 gawk 扩展，原始字节/GBK 安全）、`grep` / `egrep` / `fgrep`、`jq`（1.7 子集，181/181 用例通过）、`diff`（Myers）、`sort`（Schwartzian 键排序）、`uniq`、`cut`、`tr`、`wc`、`head`、`tail`、`tac`、`paste`、`comm`、`nl`、`fold`、`join`、`split`、`od`、`shuf`、`cat`、`tee`、`seq`、`expr`、`yes`、`rev`、`column`、`strings`、`hexdump`、`xxd`、`dos2unix` / `unix2dos`、`patch`（unified / context / normal 三种 diff 格式）。
+  - 文件系统与系统工具：`ls`、`find`、`xargs`、`cp`、`mv`、`rm`、`mkdir`、`rmdir`、`touch`、`ln`、`realpath`、`basename`、`dirname`、`cygpath`、`mktemp`、`du`、`cmp`、`base64`、`md5sum`、`sha256sum`、`date`（支持 GNU `-d` 与 IANA `TZ`）、`sleep`、`env`、`printenv`、`uname`、`whoami`、`nproc`、`timeout`，以及 `stat`、`readlink`、`chmod`、`chown`、`chgrp`、`install`、`tree`、`file`、`hostname`、`uptime`、`free`、`df` 和进程网络报告工具 `ps`、`pgrep`、`pkill`、`lsof`、`netstat`、`nc`（内建 applet 共 90 个）。
+  - 解释器、编码与压缩：`bc`（任意精度计算器，带 `-l` 数学库）、`iconv`（UTF-8/16/32、UCS-2、Latin-1、CP1252/CP437/CP850、ASCII）、`gzip` / `gunzip` / `zcat` 与 `zip` / `unzip`，全部基于自写 CRC32 + DEFLATE/inflate（不引入压缩 crate）。
 - **Windows 优先体验与进程隔离**：
   - 自动双向路径转换（`/c/x` ↔ `C:\x`、`~`、`/tmp`、`/dev/null`、`/dev/zero`、`/dev/urandom`）。
   - Windows Job Object 整树回收：`--timeout` 超时、Ctrl+C 或父进程退出时自动清理全部子孙进程，零孤儿残留。
   - 预热待命单次执行模式（`--standby`：`FSHR` 就绪握手 + `FSH1` 帧协议，并将命令 stdin 重定向到 `NUL` / `/dev/null`），在保持每条命令独立 OS 进程隔离的前提下显著压低 Windows 冷启动开销。
+- **行为在真实机器上对照 GNU 校验**：新增 applet 与 WSL Debian 的 coreutils、util-linux、procps、gzip、zip/unzip、GNU diffutils 以及 glibc `iconv` 做过逐字节比对，测到的每条错误路径连退出码一起对齐。剩下的差异写进 README 与变更日志，不做掩饰：`chmod`/`chown`/`chgrp` 落到 Windows ACL；`df` 用盘符命名设备且没有 POSIX inode；`free`/`uptime` 在 Windows 上没有 page cache 与 load average；`ps`/`lsof` 只能读到 API 暴露的内容；`iconv` 对未内置的代码页（GBK、GB18030、Shift_JIS、Big5、KOI8-R）直接报不支持；`bc` 的运行期错误里 `adr=` 固定为 0，不模拟字节码地址；`gzip` 输出 fixed-Huffman DEFLATE，与 GNU gzip 可互解但不逐字节相同。
 
 ---
 
@@ -126,7 +128,7 @@ python tests/windows/wintest.py target/release/flash-sh.exe
 # Linux 进程隔离与超时测试
 bash tests/process/run.sh ./target/release/flash-sh
 
-# Bash 一致性对照测试（461 项，对比 bash / Git Bash）
+# Bash 一致性对照测试（490 项，对比 bash / Git Bash）
 python tests/conformance/run.py target/release/flash-sh --ref /bin/bash
 
 # Windows 完整差分与基准套件（PowerShell 5.1 / 7）

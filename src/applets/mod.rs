@@ -3,19 +3,27 @@
 //! commands that spawn children or are invoked externally via `FLASH_SH_APPLET=1` enter here.
 pub mod awk;
 pub mod bc;
+pub mod codec;
+pub mod deflate;
 pub mod diff;
 pub mod find;
 pub mod fs_meta;
+pub mod gz;
 pub mod fs_ops;
 pub mod grep;
 pub mod jq;
+pub mod net;
+pub mod patch;
+pub mod proc_info;
 pub mod sed;
+pub mod sysinfo;
 pub mod small;
 pub mod sums;
 pub mod sys_ops;
 pub mod text;
 pub mod text_ops;
 pub mod xargs;
+pub mod zip_ops;
 
 const BUILTIN_APPLETS: &[&str] = &[
     // Text & stream utilities (self-written, in-process capable)
@@ -29,7 +37,11 @@ const BUILTIN_APPLETS: &[&str] = &[
     "env", "date", "sleep", "printenv", "uname", "whoami",
     // Core specialized applets
     "awk", "gawk", "diff", "cygpath", "grep", "egrep", "fgrep", "find", "xargs",
-    "md5sum", "sha256sum", "timeout", "jq", "nproc", "cmp", "file",
+    "md5sum", "sha256sum", "timeout", "jq", "nproc", "cmp", "file", "bc",
+    // Machine, process and network reporting
+    "hostname", "uptime", "free", "df", "ps", "pgrep", "pkill", "lsof", "netstat", "nc",
+    // Archives, conversions and patches
+    "patch", "gzip", "gunzip", "zcat", "zip", "unzip", "iconv",
 ];
 
 /// An applet that needs nothing but the argv, the working directory and the output handles.
@@ -57,6 +69,25 @@ pub(crate) const STATELESS_APPLETS: &[(&str, StatelessFn)] = &[
     ("dos2unix", text_ops::dos2unix),
     ("unix2dos", text_ops::unix2dos),
     ("bc", bc::bc),
+    // Machine, process and network reporting
+    ("hostname", sysinfo::hostname),
+    ("uptime", sysinfo::uptime),
+    ("free", sysinfo::free),
+    ("df", sysinfo::df),
+    ("ps", proc_info::ps),
+    ("pgrep", proc_info::pgrep),
+    ("pkill", proc_info::pkill),
+    ("lsof", proc_info::lsof),
+    ("netstat", net::netstat),
+    ("nc", net::nc),
+    // Archives, conversions and patches
+    ("patch", patch::patch),
+    ("gzip", gz::gzip),
+    ("gunzip", gz::gunzip),
+    ("zcat", gz::zcat),
+    ("zip", zip_ops::zip),
+    ("unzip", zip_ops::unzip),
+    ("iconv", codec::iconv),
 ];
 
 pub(crate) fn stateless(name: &str) -> Option<StatelessFn> {
@@ -75,7 +106,14 @@ pub fn has(name: &str) -> bool {
 
 pub fn names() -> Vec<&'static str> {
     let mut v: Vec<&str> = BUILTIN_APPLETS.to_vec();
+    // a stateless applet is just as dispatchable, so it belongs in the list
+    for (name, _) in STATELESS_APPLETS {
+        if !v.contains(name) {
+            v.push(name);
+        }
+    }
     v.sort();
+    v.dedup();
     v
 }
 

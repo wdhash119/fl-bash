@@ -1,6 +1,6 @@
 [package]
 name = "flash-sh"
-version = "1.0.3"
+version = "1.1.0"
 edition = "2021"
 license = "MIT"
 repository = "https://github.com/LarryE135/fl-bash"
@@ -26,6 +26,9 @@ libc = "0.2"
 windows-sys = { version = "0.61", features = [
   "Win32_Foundation", "Win32_System_JobObjects", "Win32_System_Threading",
   "Win32_System_Console", "Win32_Security", "Win32_Security_Cryptography", "Win32_Storage_FileSystem", "Win32_System_Pipes",
+  "Win32_System_SystemInformation", "Win32_System_ProcessStatus",
+  "Win32_System_Diagnostics_ToolHelp", "Win32_NetworkManagement_IpHelper",
+  "Win32_Networking_WinSock",
 ] }
 
 [profile.release]

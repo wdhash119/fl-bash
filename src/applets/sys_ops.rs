@@ -355,7 +355,7 @@ pub(crate) fn resolve_tz_at(tz: Option<&str>, utc: bool, unix_secs: i64) -> (i64
 }
 
 #[cfg(windows)]
-fn local_tz_offset() -> (i64, String) {
+pub(crate) fn local_tz_offset() -> (i64, String) {
     #[repr(C)]
     struct SystemTimeW {
         year: u16, month: u16, dow: u16, day: u16,
@@ -396,7 +396,7 @@ fn local_tz_offset() -> (i64, String) {
 }
 
 #[cfg(not(windows))]
-fn local_tz_offset() -> (i64, String) {
+pub(crate) fn local_tz_offset() -> (i64, String) {
     unsafe {
         let now = libc::time(std::ptr::null_mut());
         let mut tm: libc::tm = std::mem::zeroed();

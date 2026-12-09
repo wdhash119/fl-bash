@@ -46,7 +46,9 @@ pub fn is_stateless_applet(name: &str, args: &[String]) -> bool {
         | "grep" | "egrep" | "fgrep" | "diff" | "cygpath" | "md5sum"
         | "sha256sum" | "nproc" | "cmp" | "stat" | "readlink" | "chmod" | "chown" | "chgrp"
         | "install" | "tree" | "file" | "rev" | "column" | "strings" | "hexdump" | "xxd"
-        | "dos2unix" | "unix2dos" | "bc" => true,
+        | "dos2unix" | "unix2dos" | "bc"
+        | "hostname" | "uptime" | "free" | "df" | "ps" | "pgrep" | "pkill" | "lsof" | "netstat" | "nc"
+        | "patch" | "gzip" | "gunzip" | "zcat" | "zip" | "unzip" | "iconv" => true,
         "awk" | "gawk" => !awk_needs_shell_env(args),
         "jq" => !jq_needs_shell_env(args),
         "find" => !find_needs_subprocess(args),

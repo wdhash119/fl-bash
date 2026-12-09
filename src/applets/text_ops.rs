@@ -357,7 +357,13 @@ pub fn strings(args: &[String], io: &Io, cwd: &Path) -> i32 {
     for (fi, f) in files.iter().enumerate() {
         let mut buf = Vec::new();
         if let Err(e) = read_operand(io, cwd, f, &mut buf) {
-            io.err(&format!("strings: '{}': {}\n", f, crate::shell::io_err_text(&e)));
+            // binutils strings has its own wording, without the "or directory" tail
+            let reason = if e.kind() == std::io::ErrorKind::NotFound {
+                "No such file".to_string()
+            } else {
+                crate::shell::io_err_text(&e)
+            };
+            io.err(&format!("strings: '{}': {}\n", f, reason));
             st = 1;
             continue;
         }
@@ -721,7 +727,8 @@ pub fn xxd(args: &[String], io: &Io, cwd: &Path) -> i32 {
                 }
             } else {
                 io.err(&format!("xxd: unknown option {}\nTry 'xxd -h' for help.\n", a));
-                return 1;
+                // GNU xxd reports the problem and still exits 0
+                return 0;
             }
         } else {
             files.push(a.to_string());
@@ -879,7 +886,6 @@ fn line_endings(args: &[String], io: &Io, cwd: &Path, to_unix: bool) -> i32 {
     let mut backup = false;
     let mut keep_time = false;
     let mut conv_in: Option<(String, String)> = None;
-    let mut stdio = false;
     let mut done = false;
     let mut i = 0;
     while i < args.len() {
@@ -888,7 +894,7 @@ fn line_endings(args: &[String], io: &Io, cwd: &Path, to_unix: bool) -> i32 {
             if a == "--" {
                 done = true;
             } else if a == "-h" || a == "--help" {
-                io.out(&format!("Usage: {} [option]... [file...] [-n infile outfile]\nConvert text files to {0} line endings.\n\n  -n IN OUT   convert IN to OUT, leaving IN alone\n  -i IN OUT   the same as -n, for unix2dos compatibility\n  -b          keep a backup of every converted file (name.bak)\n  -k          keep the modification time of the converted file\n  -q          quiet\n  -o          convert in place (the default)\n  -f          force conversion even for binary files\n  -F, -N      follow, or do not follow, symbolic links\n", tool));
+                io.out(&format!("Usage: {0} [options] [file ...] [-n infile outfile ...]\nConvert text files to {0} line endings.\n\n  -n IN OUT   convert IN to OUT, leaving IN alone\n  -i IN OUT   the same as -n, for unix2dos compatibility\n  -b          keep a backup of every converted file (name.bak)\n  -k          keep the modification time of the converted file\n  -q          quiet\n  -o          convert in place (the default)\n  -f          force conversion even for binary files\n  -F, -N      follow, or do not follow, symbolic links\n", tool));
                 return 0;
             } else if a == "-V" || a == "--version" {
                 io.out(&format!("{} (flash-sh)\n", tool));
@@ -898,11 +904,12 @@ fn line_endings(args: &[String], io: &Io, cwd: &Path, to_unix: bool) -> i32 {
                 let dst = args.get(i + 2).cloned().unwrap_or_default();
                 i += 2;
                 if dst == "-" || src == "-" {
-                    stdio = true;
-                    conv_in = Some((src, dst));
-                } else {
-                    conv_in = Some((src, dst));
+                    // dos2unix only accepts real file names in new-file mode: it shows the
+                    // usage text on standard output and still exits 0
+                    io.out(&format!("Usage: {0} [options] [file ...] [-n infile outfile ...]\nConvert text files to {0} line endings.\n\n  -n IN OUT   convert IN to OUT, leaving IN alone\n  -i IN OUT   the same as -n, for unix2dos compatibility\n  -b          keep a backup of every converted file (name.bak)\n  -k          keep the modification time of the converted file\n  -q          quiet\n  -o          convert in place (the default)\n  -f          force conversion even for binary files\n  -F, -N      follow, or do not follow, symbolic links\n", tool));
+                    return 0;
                 }
+                conv_in = Some((src, dst));
             } else if a == "-q" || a == "--quiet" || a == "-s" || a == "--silent" {
                 quiet = true;
             } else if a == "-b" {
@@ -978,7 +985,7 @@ fn line_endings(args: &[String], io: &Io, cwd: &Path, to_unix: bool) -> i32 {
             }
         };
     }
-    if files.is_empty() || stdio {
+    if files.is_empty() {
         let mut buf = Vec::new();
         let _ = read_operand(io, cwd, "-", &mut buf);
         let out = convert(&buf);

@@ -457,6 +457,14 @@ fn lex(src: &str, label: &str, errors: &mut Vec<String>) -> Vec<Tok> {
     out
 }
 
+/// Line number carried by our own `illegal character` message. bc drops the rest
+/// of a line that contains a character outside its alphabet, and prints nothing
+/// for that line, so the interpreter needs to know which lines those were.
+fn illegal_line(msg: &str) -> Option<usize> {
+    let rest = msg.split(": illegal character: ").next()?;
+    rest.rsplit(") ").next()?.split(':').next()?.parse().ok()
+}
+
 /// A word is a number when every one of its digits is a valid digit in `ibase`.
 fn word_is_number(w: &str, ibase: usize) -> bool {
     // a number is digits valid in `ibase` with at most one point; anything else is a name
@@ -521,6 +529,8 @@ struct Ctx {
     broke: bool,
     cont: bool,
     depth: usize,
+    bad_lines: Vec<usize>,
+    suppress: bool,
 }
 
 impl Ctx {
@@ -544,6 +554,8 @@ impl Ctx {
             broke: false,
             cont: false,
             depth: 0,
+            bad_lines: Vec::new(),
+            suppress: false,
         }
     }
     fn rt(&mut self, msg: &str) -> BcErr {
@@ -717,6 +729,8 @@ impl<'a> P<'a> {
                 return;
             }
             let start = self.p;
+            let sline = self.t.get(start).map(|t| t.line).unwrap_or(1);
+            self.c.suppress = self.c.bad_lines.contains(&sline);
             let r = self.stmt(true);
             if self.p <= start {
                 // a statement that consumed nothing would spin this loop forever
@@ -750,14 +764,18 @@ impl<'a> P<'a> {
             Err(BcErr::Ret) => {}
             Err(BcErr::Rt) => {
                 // skip to the end of the statement
-                self.p = self.p.max(start);
+                // rewind to the start of the failing statement so recovery abandons
+                // exactly that statement: the next one still runs, as GNU does
+                self.p = start;
                 while !self.next_is_stmt_end() {
                     self.p += 1;
                 }
             }
             Err(BcErr::Syntax(line)) => {
                 self.c.note(format!("({}) {}: syntax error\n", self.label, line));
-                self.p = self.p.max(start);
+                // rewind to the start of the failing statement so recovery abandons
+                // exactly that statement: the next one still runs, as GNU does
+                self.p = start;
                 while !self.next_is_stmt_end() {
                     self.p += 1;
                 }
@@ -1142,6 +1160,10 @@ impl<'a> P<'a> {
     }
 
     fn emit(&mut self, v: &Dec) {
+        // a line whose lexing hit an illegal character produces no value at all
+        if self.c.suppress {
+            return;
+        }
         // `last` is a variable, so printing an expression is what updates it
         let line = format!("{}\n", fmt_dec(v, self.c.obase));
         self.c.last = v.clone();
@@ -1480,12 +1502,17 @@ impl<'a> P<'a> {
             }
             self.p = self.at_index() + 1;
             if self.at_raw("(") {
-                // `a(b)` also indexes an array in GNU bc
+                // `a(b)` indexes an array, but only once `a` is known as one; otherwise bc
+                // reports the call as an undefined function rather than reading a zero
+                let is_array = self.c.arrays.keys().any(|(n, _)| *n == w);
                 self.p += 1;
                 self.skip_nl();
                 let i = self.expr(false)?;
                 self.skip_nl();
                 self.expect(")")?;
+                if !is_array {
+                    return Err(self.c.rt(&format!("Function {} not defined.", w)));
+                }
                 let idx = to_u64(&i.d).unwrap_or(0) as usize;
                 return self.read_target(&w, Some(idx));
             }
@@ -1613,7 +1640,8 @@ impl<'a> P<'a> {
             }
             return Ok(rv);
         }
-        let a = args.into_iter().next().unwrap_or_else(Dec::zero);
+        let mut args = args.into_iter();
+        let a = args.next().unwrap_or_else(Dec::zero);
         match name {
             "length" => Ok(Dec::int(a.d.len() as i64)),
             "sqrt" => sqrt_dec(&a, self.c.scale).map_err(|_| self.c.rt("Square root of a negative number")),
@@ -1621,15 +1649,109 @@ impl<'a> P<'a> {
             "l" if self.c.math => ln_dec(&a, self.c.scale).map_err(|_| self.c.rt("Negative argument to l")),
             "s" if self.c.math => trig_dec(&a, self.c.scale, true).map_err(|_| self.c.rt("Bad argument to s")),
             "c" if self.c.math => trig_dec(&a, self.c.scale, false).map_err(|_| self.c.rt("Bad argument to c")),
+            // atan is odd, and above 1 it folds onto the reciprocal, as bc -l does
+            "a" if self.c.math => atan_dec(&a, self.c.scale).map_err(|_| self.c.rt("Bad argument to a")),
+            "j" if self.c.math => {
+                let x = args.next().unwrap_or_else(Dec::zero);
+                bessel_j(&a, &x, self.c.scale).map_err(|_| self.c.rt("Bad argument to j"))
+            }
             _ => Err(self.c.rt(&format!("Function {} not defined.", name))),
         }
     }
 }
 
+/// Absolute value as a fresh decimal.
+fn mag(v: &Dec) -> Dec {
+    let mut r = v.clone();
+    r.neg = false;
+    r
+}
+
+/// arctan(x), the `a` of bc -l. The angle is halved with
+/// `x -> x / (1 + sqrt(1 + x^2))` until the Taylor series converges quickly, and the
+/// result is then doubled back once per halving.
+fn atan_dec(x: &Dec, scale: usize) -> Result<Dec, ()> {
+    let gs = scale + 8;
+    let one = Dec::int(1);
+    let tenth = div_dec(&one, &Dec::int(10), gs)?;
+    // atan(x) = pi/2 - atan(1/x) for x >= 1, and atan is odd
+    let over = !sub_dec(&mag(x), &one).is_neg();
+    let mut cur = if over { div_dec(&one, &mag(x), gs)? } else { mag(x) };
+    let mut halvings = 0usize;
+    while !sub_dec(&mag(&cur), &tenth).is_neg() && halvings < 64 {
+        let under = add_dec(&one, &mul_dec(&cur, &cur, gs));
+        let root = sqrt_dec(&under, gs)?;
+        cur = div_dec(&cur, &add_dec(&one, &root), gs)?;
+        halvings += 1;
+    }
+    let mut term = cur.clone().rescale(gs);
+    let mut sum = term.clone();
+    let t2 = mul_dec(&cur, &cur, gs);
+    for i in 1..10_000usize {
+        term = mul_dec(&term, &t2, gs);
+        let part = div_dec(&term, &Dec::int(i as i64 * 2 + 1), gs)?;
+        if is_zero(&part.d) {
+            break;
+        }
+        sum = if i % 2 == 1 { sub_dec(&sum, &part) } else { add_dec(&sum, &part) };
+    }
+    for _ in 0..halvings {
+        sum = mul_dec(&sum, &Dec::int(2), gs);
+    }
+    if over {
+        sum = sub_dec(&div_dec(&pi(gs), &Dec::int(2), gs)?, &sum);
+    }
+    sum.neg = x.neg && !is_zero(&sum.d);
+    Ok(sum.rescale(scale))
+}
+
+/// Bessel J of integer order n and argument x, the `j` of bc -l: the power series
+/// with J_{-n} = (-1)^n J_n.
+fn bessel_j(n: &Dec, x: &Dec, scale: usize) -> Result<Dec, ()> {
+    let gs = scale + 8;
+    let ni = {
+        let mut v: u64 = 0;
+        for &d in n.d.iter().rev() {
+            v = v.saturating_mul(10).saturating_add(d as u64);
+        }
+        v
+    };
+    let half = div_dec(x, &Dec::int(2), gs)?;
+    let mut term = Dec::int(1);
+    for _ in 0..ni {
+        term = mul_dec(&term, &half, gs);
+    }
+    for i in 2..=ni as i64 {
+        term = div_dec(&term, &Dec::int(i), gs)?;
+    }
+    let mut sum = term.clone();
+    let h2 = mul_dec(&half, &half, gs);
+    for k in 0..10_000u64 {
+        let den = mul_dec(
+            &Dec::int(k as i64 + 1),
+            &Dec::int(k as i64 + ni as i64 + 1),
+            gs,
+        );
+        term = div_dec(&term, &den, gs)?;
+        term.neg = !term.neg;
+        term = mul_dec(&term, &h2, gs);
+        if is_zero(&term.d) {
+            break;
+        }
+        sum = add_dec(&sum, &term);
+    }
+    let flip = n.is_neg() && ni % 2 == 1;
+    let mut r = sum.rescale(scale);
+    if flip {
+        r.neg = !r.neg;
+    }
+    Ok(r)
+}
+
 fn is_builtin(name: &str) -> bool {
     matches!(
         name,
-        "length" | "sqrt" | "read" | "e" | "l" | "s" | "c" | "j" | "atan2"
+        "length" | "sqrt" | "read" | "e" | "l" | "s" | "c" | "a" | "j" | "y" | "atan2"
     )
 }
 
@@ -1887,6 +2009,7 @@ pub fn bc(args: &[String], io: &Io, cwd: &Path) -> i32 {
     for (label, src) in progs {
         let mut errs = vec![];
         let toks = lex(&src, &label, &mut errs);
+        ctx.bad_lines = errs.iter().filter_map(|e| illegal_line(e)).collect();
         for e in errs {
             ctx.note(e);
         }
