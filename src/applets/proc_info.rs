@@ -889,18 +889,51 @@ fn pkill_send(
 
 // ------------------------------------------------------------------ lsof
 
-/// `lsof` — list open files (approximation on Windows).
-///
-/// Windows limitation: we cannot enumerate per-handle file descriptors without ntdll
-/// NtQuerySystemInformation. This implementation lists each process with `txt` (executable
-/// path via Module32FirstW/NextW) and `cwd` (executable's parent directory) entries.
-/// REG/IPv4 handle types print `nodata`. Unix reads /proc/<pid>/fd, /proc/<pid>/cwd, /proc/<pid>/exe.
+/// Parsed `-i [4|6][tcp|udp][:port]` filter for `lsof -i`.
+#[derive(Default)]
+struct InetFilter {
+    ipv4_only: bool,
+    ipv6_only: bool,
+    proto: Option<&'static str>, // "TCP" or "UDP"
+    port: Option<u16>,
+}
+
+fn parse_inet_spec(spec: &str) -> InetFilter {
+    let mut f = InetFilter::default();
+    let mut rest = spec.trim();
+    if let Some(r) = rest.strip_prefix('4') {
+        f.ipv4_only = true;
+        rest = r;
+    } else if let Some(r) = rest.strip_prefix('6') {
+        f.ipv6_only = true;
+        rest = r;
+    }
+    let lower = rest.to_ascii_lowercase();
+    let port_part = if let Some(r) = lower.strip_prefix("tcp") {
+        f.proto = Some("TCP");
+        r
+    } else if let Some(r) = lower.strip_prefix("udp") {
+        f.proto = Some("UDP");
+        r
+    } else {
+        lower.as_str()
+    };
+    if let Some(p) = port_part.strip_prefix(':') {
+        if let Ok(num) = p.parse::<u16>() {
+            f.port = Some(num);
+        }
+    }
+    f
+}
+
+/// `lsof` — list open files (and Internet sockets via `-i`).
 pub fn lsof(args: &[String], io: &Io, cwd: &Path) -> i32 {
     let _ = cwd;
     let mut filter_pid: Option<u32> = None;
     let mut filter_name: Option<String> = None;
     let mut pid_only = false;
     let mut show_internet = false;
+    let mut inet_filter = InetFilter::default();
     let mut done = false;
     let mut i = 0;
 
@@ -909,13 +942,22 @@ pub fn lsof(args: &[String], io: &Io, cwd: &Path) -> i32 {
         if !done && a.starts_with('-') && a != "-" {
             if a == "--" {
                 done = true;
-            } else if a == "--help" {
-                io.out("Usage: lsof [options] [+d] [+e] [+f] [+g] [+L] [+r] [+R]\nList information about files opened by processes.\n\n  -p PID    select by PID\n  -c NAME   select by command name (prefix match)\n  -i        list Internet connections (placeholder)\n  -t        terse: PID only\n  -P, -n, -l  accepted (no-op)\n");
+            } else if a == "-h" || a == "--help" {
+                io.out("Usage: lsof [options]\nList information about files and Internet sockets opened by processes.\n\n  -p PID            select by PID\n  -c NAME           select by command name (substring match)\n  -i [4|6][tcp|udp][:PORT]  list Internet connections (optionally filtered by proto/port)\n  -t                terse: PID only\n  -P, -n, -l        accepted (no-op)\n");
                 return 0;
             } else if a == "-t" {
                 pid_only = true;
             } else if a == "-i" {
                 show_internet = true;
+                if let Some(next) = args.get(i + 1) {
+                    if !next.starts_with('-') && (next.starts_with(':') || next.eq_ignore_ascii_case("tcp") || next.eq_ignore_ascii_case("udp") || next.to_ascii_lowercase().starts_with("tcp:") || next.to_ascii_lowercase().starts_with("udp:") || next.starts_with('4') || next.starts_with('6')) {
+                        inet_filter = parse_inet_spec(next);
+                        i += 1;
+                    }
+                }
+            } else if let Some(spec) = a.strip_prefix("-i") {
+                show_internet = true;
+                inet_filter = parse_inet_spec(spec);
             } else if a == "-p" {
                 i += 1;
                 filter_pid = args.get(i).and_then(|v| v.parse().ok());
@@ -926,38 +968,128 @@ pub fn lsof(args: &[String], io: &Io, cwd: &Path) -> i32 {
                 filter_name = args.get(i).cloned();
             } else if a.starts_with("-c") && a.len() > 2 {
                 filter_name = Some(a[2..].to_string());
-            } else if a == "-P" || a == "-n" || a == "-l" || a == "-b" || a == "-D" || a == "-F" || a == "-U" {
-                // accepted, no-op
             } else if a.starts_with("--") {
                 io.err(&format!("lsof: unrecognized option '{}'\n", a));
                 return 1;
             } else {
-                // Positional: PID or command name
-                if let Ok(p) = a.parse::<u32>() {
-                    filter_pid = Some(p);
-                } else {
-                    filter_name = Some(a.to_string());
+                // Combined short flags such as -nP, -tP, -iP, etc.
+                let chars: Vec<char> = a[1..].chars().collect();
+                let mut ci = 0;
+                while ci < chars.len() {
+                    match chars[ci] {
+                        't' => pid_only = true,
+                        'i' => {
+                            show_internet = true;
+                            let rest: String = chars[ci + 1..].iter().collect();
+                            if !rest.is_empty() {
+                                inet_filter = parse_inet_spec(&rest);
+                                break;
+                            } else if let Some(next) = args.get(i + 1) {
+                                if !next.starts_with('-') && (next.starts_with(':') || next.to_ascii_lowercase().starts_with("tcp") || next.to_ascii_lowercase().starts_with("udp") || next.starts_with('4') || next.starts_with('6')) {
+                                    inet_filter = parse_inet_spec(next);
+                                    i += 1;
+                                }
+                            }
+                        }
+                        'P' | 'n' | 'l' | 'b' | 'D' | 'F' | 'U' => {}
+                        'h' => {
+                            io.out("Usage: lsof [options]\n");
+                            return 0;
+                        }
+                        _ => {
+                            io.err(&format!("lsof: illegal option -- {}\n", chars[ci]));
+                            return 1;
+                        }
+                    }
+                    ci += 1;
                 }
             }
-        } else {
-            if !done {
-                if let Ok(p) = a.parse::<u32>() {
-                    filter_pid = Some(p);
-                } else {
-                    filter_name = Some(a.to_string());
-                }
+        } else if !done {
+            if let Ok(p) = a.parse::<u32>() {
+                filter_pid = Some(p);
+            } else {
+                filter_name = Some(a.to_string());
             }
         }
         i += 1;
     }
 
+    let all = snapshot();
+
     if show_internet {
-        io.out("lsof: Internet connection listing is not supported on this platform.\n");
-        io.out("COMMAND PID USER FD TYPE DEVICE SIZE/OFF NODE NAME\n");
-        return 0;
+        let proc_map: std::collections::HashMap<u32, &ProcInfo> =
+            all.iter().map(|p| (p.pid, p)).collect();
+        let sockets = super::net::list_inet_sockets();
+        let user = current_user();
+        let mut matched_pids: Vec<u32> = Vec::new();
+        let mut rows = String::new();
+        for s in sockets {
+            if let Some(pid) = filter_pid {
+                if s.pid != pid {
+                    continue;
+                }
+            }
+            if inet_filter.ipv4_only && s.ipv6 {
+                continue;
+            }
+            if inet_filter.ipv6_only && !s.ipv6 {
+                continue;
+            }
+            if let Some(proto) = inet_filter.proto {
+                if s.proto != proto {
+                    continue;
+                }
+            }
+            if let Some(port) = inet_filter.port {
+                if s.local_port != port && s.remote_port != port {
+                    continue;
+                }
+            }
+            let cmd = proc_map.get(&s.pid).map(|p| p.name.as_str()).unwrap_or("-");
+            if let Some(ref name) = filter_name {
+                if !cmd.to_lowercase().contains(&name.to_lowercase()) {
+                    continue;
+                }
+            }
+            if pid_only {
+                if !matched_pids.contains(&s.pid) {
+                    matched_pids.push(s.pid);
+                }
+                continue;
+            }
+            let ip_type = if s.ipv6 { "IPv6" } else { "IPv4" };
+            let endpoint = match &s.remote_addr {
+                Some(ra) => format!("{}:{}->{}:{}", s.local_addr, s.local_port, ra, s.remote_port),
+                None => format!("{}:{}", s.local_addr, s.local_port),
+            };
+            let name_col = if s.state.is_empty() {
+                endpoint
+            } else {
+                format!("{} ({})", endpoint, s.state)
+            };
+            rows.push_str(&format!(
+                "{:<10}{:>6} {:<8}{:<5}{:<6}{:<8}{:<9}{:<5}{}\n",
+                cmd, s.pid, user, "sock", ip_type, "-", "0t0", s.proto, name_col
+            ));
+        }
+        if pid_only {
+            let mut out = String::new();
+            for pid in &matched_pids {
+                out.push_str(&format!("{}\n", pid));
+            }
+            if matched_pids.is_empty() {
+                return 1;
+            }
+            return if io.out(&out) { 0 } else { 141 };
+        }
+        if rows.is_empty() {
+            return 1;
+        }
+        let mut out = String::from("COMMAND      PID USER    FD   TYPE  DEVICE  SIZE/OFF NODE NAME\n");
+        out.push_str(&rows);
+        return if io.out(&out) { 0 } else { 141 };
     }
 
-    let all = snapshot();
     let mut selected: Vec<&ProcInfo> = all.iter().collect();
 
     if let Some(pid) = filter_pid {

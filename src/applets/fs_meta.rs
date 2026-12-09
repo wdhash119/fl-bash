@@ -1725,6 +1725,7 @@ pub fn chgrp(args: &[String], io: &Io, cwd: &Path) -> i32 {
 /// accepted; owner and group follow the `chown` rules above and stripping is a no-op.
 pub fn install(args: &[String], io: &Io, cwd: &Path) -> i32 {
     let mut dir_mode = false;
+    let mut create_leading = false;
     let mut mode_octal: Option<u32> = None;
     let mut mode_sym: Option<Vec<Clause>> = None;
     let mut target_dir: Option<String> = None;
@@ -1740,13 +1741,15 @@ pub fn install(args: &[String], io: &Io, cwd: &Path) -> i32 {
             if a == "--" {
                 done = true;
             } else if a == "--help" {
-                io.out("Usage: install [OPTION]... [-T] SRC DEST\n   or: install [OPTION]... SRC... DIRECTORY\n   or: install -d DIRECTORY...\nCopy files and set their attributes.\n\n  -d, --directory           treat operands as directories and create them\n  -m, --mode=MODE           set the mode (octal or symbolic) instead of rwxr-xr-x\n  -t, --target-directory=D  copy all SRC operands into directory D\n  -T, --no-target-directory treat DEST as a normal file\n  -C, --compare             do not change mtime or mode unless the content differs\n  -v, --verbose             print what is being done\n  -o, -g, -s, -S, -b        accepted (owner/group/strip/backup options)\n");
+                io.out("Usage: install [OPTION]... [-T] SRC DEST\n   or: install [OPTION]... SRC... DIRECTORY\n   or: install -d DIRECTORY...\nCopy files and set their attributes.\n\n  -d, --directory           treat operands as directories and create them\n  -D                        create all leading components of DEST except the last, then copy SRC to DEST\n  -m, --mode=MODE           set the mode (octal or symbolic) instead of rwxr-xr-x\n  -t, --target-directory=D  copy all SRC operands into directory D\n  -T, --no-target-directory treat DEST as a normal file\n  -C, --compare             do not change mtime or mode unless the content differs\n  -v, --verbose             print what is being done\n  -o, -g, -s, -S, -b        accepted (owner/group/strip/backup options)\n");
                 return 0;
             } else if a == "--version" {
                 io.out("install (flash-sh)\n");
                 return 0;
-            } else if a == "-d" || a == "--directory" || a == "-D" {
+            } else if a == "-d" || a == "--directory" {
                 dir_mode = true;
+            } else if a == "-D" {
+                create_leading = true;
             } else if a == "-c" || a == "-s" || a == "-S" || a == "-b" || a == "-o" || a == "-g" || a == "-p" || a == "-v" {
                 if a == "-v" {
                     verbose = true;
@@ -1775,7 +1778,8 @@ pub fn install(args: &[String], io: &Io, cwd: &Path) -> i32 {
             } else {
                 for c in a[1..].chars() {
                     match c {
-                        'd' | 'D' => dir_mode = true,
+                        'd' => dir_mode = true,
+                        'D' => create_leading = true,
                         'v' => verbose = true,
                         'C' => compare = true,
                         'T' => no_target_dir = true,
@@ -1922,6 +1926,13 @@ pub fn install(args: &[String], io: &Io, cwd: &Path) -> i32 {
         let name_disp = name.to_string_lossy().into_owned();
         let dp = match (&dest_dir, &dest_file) {
             (Some(d), _) => {
+                if create_leading && !fs::metadata(d).map(|m| m.is_dir()).unwrap_or(false) {
+                    if let Err(e) = fs::create_dir_all(d) {
+                        io.err(&format!("install: cannot create directory '{}': {}\n", path::to_posix(d), crate::shell::io_err_text(&e)));
+                        st = 1;
+                        continue;
+                    }
+                }
                 if !fs::metadata(d).map(|m| m.is_dir()).unwrap_or(false) {
                     io.err(&format!("install: cannot create '{}': Not a directory\n", path::to_posix(d)));
                     st = 1;
@@ -1942,9 +1953,17 @@ pub fn install(args: &[String], io: &Io, cwd: &Path) -> i32 {
         }
         if let Some(par) = dp.parent() {
             if !par.as_os_str().is_empty() && !fs::metadata(par).map(|m| m.is_dir()).unwrap_or(false) {
-                io.err(&format!("install: cannot create '{}': No such file or directory\n", path::to_posix(&dp)));
-                st = 1;
-                continue;
+                if create_leading {
+                    if let Err(e) = fs::create_dir_all(par) {
+                        io.err(&format!("install: cannot create directory '{}': {}\n", path::to_posix(par), crate::shell::io_err_text(&e)));
+                        st = 1;
+                        continue;
+                    }
+                } else {
+                    io.err(&format!("install: cannot create '{}': No such file or directory\n", path::to_posix(&dp)));
+                    st = 1;
+                    continue;
+                }
             }
         }
         match fs::copy(&sp, &dp) {

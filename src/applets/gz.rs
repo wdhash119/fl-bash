@@ -105,6 +105,7 @@ struct Opts {
     stdout: bool,
     decompress: bool,
     force: bool,
+    keep: bool,
     verbose: bool,
     quiet: bool,
     no_name: bool,
@@ -117,7 +118,7 @@ struct Opts {
 impl Default for Opts {
     fn default() -> Self {
         Self {
-            level: 6, stdout: false, decompress: false, force: false,
+            level: 6, stdout: false, decompress: false, force: false, keep: false,
             verbose: false, quiet: false, no_name: false, test: false,
             list: false, suffix: ".gz".into(), files: vec![],
         }
@@ -154,7 +155,15 @@ fn parse_args(args: &[String], io: &Io, is_gunzip: bool) -> Result<Opts, i32> {
         }
         if a == "--fast" { o.level = 1; i += 1; continue; }
         if a == "--best" { o.level = 9; i += 1; continue; }
-        if a == "--stdout" { o.stdout = true; i += 1; continue; }
+        if a == "--stdout" || a == "--to-stdout" { o.stdout = true; i += 1; continue; }
+        if a == "--keep" { o.keep = true; i += 1; continue; }
+        if a == "--force" { o.force = true; i += 1; continue; }
+        if a == "--decompress" || a == "--uncompress" { o.decompress = true; i += 1; continue; }
+        if a == "--verbose" { o.verbose = true; i += 1; continue; }
+        if a == "--quiet" { o.quiet = true; i += 1; continue; }
+        if a == "--no-name" { o.no_name = true; i += 1; continue; }
+        if a == "--test" { o.test = true; i += 1; continue; }
+        if a == "--list" { o.list = true; i += 1; continue; }
         if a.starts_with("--") {
             io.err(&format!("gzip: unrecognized option '{}'\n", a));
             // gzip exits 1 for a bad option, 0 only after --help/--version
@@ -169,6 +178,7 @@ fn parse_args(args: &[String], io: &Io, is_gunzip: bool) -> Result<Opts, i32> {
                     'c' => { o.stdout = true; ci += 1; }
                     'd' => { o.decompress = true; ci += 1; }
                     'f' => { o.force = true; ci += 1; }
+                    'k' => { o.keep = true; ci += 1; }
                     'v' => { o.verbose = true; ci += 1; }
                     'q' => { o.quiet = true; ci += 1; }
                     'n' => { o.no_name = true; ci += 1; }
@@ -411,22 +421,28 @@ pub fn gzip(args: &[String], io: &Io, cwd: &Path) -> i32 {
     let mut status = 0;
     for f in &o.files {
         let src = path::resolve(cwd, f);
-        let lossy = src.to_string_lossy();
-        let (base, existing_suf) = strip_suffix(&lossy);
-        let dst = if existing_suf.is_some() {
-            // Input already has a compression suffix: unchanged.
-            if !o.quiet {
-                io.err(&format!("gzip: {} already has {} suffix -- unchanged\n", f, existing_suf.unwrap()));
-            }
-            continue;
+        let dst = if o.stdout || o.test {
+            None
         } else {
-            PathBuf::from(format!("{}.{}", base, o.suffix.trim_start_matches('.')))
+            let lossy = src.to_string_lossy();
+            let (base, existing_suf) = strip_suffix(&lossy);
+            if let Some(suf) = existing_suf {
+                if !o.force {
+                    // Input already has a compression suffix: unchanged.
+                    if !o.quiet {
+                        io.err(&format!("gzip: {} already has {} suffix -- unchanged\n", f, suf));
+                    }
+                    continue;
+                }
+            }
+            let target = PathBuf::from(format!("{}.{}", base, o.suffix.trim_start_matches('.')));
+            if target.exists() && !o.force {
+                io.err(&format!("gzip: {} already exists; {} not replaced\n", target.display(), f));
+                status = 1;
+                continue;
+            }
+            Some(target)
         };
-        if dst.exists() && !o.force {
-            io.err(&format!("gzip: {} already has any suffix.? -- no change made\n", dst.display()));
-            status = 1;
-            continue;
-        }
         let data = match fs::read(&src) {
             Ok(d) => d,
             Err(e) => {
@@ -440,12 +456,15 @@ pub fn gzip(args: &[String], io: &Io, cwd: &Path) -> i32 {
         let raw = deflate_with(&data, max_chain);
         let gz = gzip_wrap_raw(&data, &raw, mtime, name.as_deref());
         if o.stdout {
-            let _ = write_stdout(io, &gz);
+            if write_stdout(io, &gz) != 0 {
+                return 141;
+            }
             continue;
         }
         if o.test {
             continue;
         }
+        let dst = dst.unwrap();
         if let Err(e) = fs::write(&dst, &gz) {
             io.err(&format!("gzip: {}: {}\n", dst.display(), crate::shell::io_err_text(&e)));
             status = 1;
@@ -457,7 +476,9 @@ pub fn gzip(args: &[String], io: &Io, cwd: &Path) -> i32 {
                 io.out(&format!("{}:\t{}% -- replaced with {}\n", f, ratio, dst.display()));
             }
         }
-        let _ = fs::remove_file(&src);
+        if !o.keep {
+            let _ = fs::remove_file(&src);
+        }
     }
     status
 }
@@ -564,7 +585,9 @@ pub fn gunzip(args: &[String], io: &Io, cwd: &Path) -> i32 {
                             let ratio = format_ratio(data.len(), out.len());
                             io.out(&format!("{}:\t{}% -- replaced with {}\n", f, ratio, dst.display()));
                         }
-                        let _ = fs::remove_file(&src);
+                        if !o.keep {
+                            let _ = fs::remove_file(&src);
+                        }
                     }
                 }
             }

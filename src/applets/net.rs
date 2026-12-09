@@ -338,9 +338,9 @@ mod win {
                 (
                     r.dwState,
                     r.dwLocalAddr,
-                    r.dwLocalPort as u16,
+                    u16::from_be(r.dwLocalPort as u16),
                     r.dwRemoteAddr,
-                    r.dwRemotePort as u16,
+                    u16::from_be(r.dwRemotePort as u16),
                     r.dwOwningPid,
                 )
             })
@@ -380,9 +380,9 @@ mod win {
             .map(|r| {
                 (
                     r.ucLocalAddr,
-                    r.dwLocalPort as u16,
+                    u16::from_be(r.dwLocalPort as u16),
                     r.ucRemoteAddr,
-                    r.dwRemotePort as u16,
+                    u16::from_be(r.dwRemotePort as u16),
                     r.dwState,
                     r.dwOwningPid,
                 )
@@ -410,7 +410,7 @@ mod win {
         let n = table.dwNumEntries as usize;
         let rows = unsafe { std::slice::from_raw_parts(table.table.as_ptr(), n) };
         rows.iter()
-            .map(|r| (r.dwLocalAddr, r.dwLocalPort as u16, r.dwOwningPid))
+            .map(|r| (r.dwLocalAddr, u16::from_be(r.dwLocalPort as u16), r.dwOwningPid))
             .collect()
     }
 
@@ -453,7 +453,7 @@ mod win {
         let n = table.dwNumEntries as usize;
         let rows = unsafe { std::slice::from_raw_parts(table.table.as_ptr(), n) };
         rows.iter()
-            .map(|r| (r.ucLocalAddr, r.dwLocalPort as u16, r.dwOwningPid))
+            .map(|r| (r.ucLocalAddr, u16::from_be(r.dwLocalPort as u16), r.dwOwningPid))
             .collect()
     }
 
@@ -1248,4 +1248,85 @@ fn nc_udp_client(
             0
         }
     }
+}
+
+// ------------------------------------------------------------------ shared socket listing for lsof -i
+
+/// Snapshot entry of an open TCP/UDP socket, shared by `lsof -i`.
+pub(crate) struct InetSocket {
+    pub pid: u32,
+    pub proto: &'static str, // "TCP" or "UDP"
+    pub ipv6: bool,
+    pub local_addr: String,
+    pub local_port: u16,
+    pub remote_addr: Option<String>,
+    pub remote_port: u16,
+    pub state: &'static str,
+}
+
+#[cfg(windows)]
+pub(crate) fn list_inet_sockets() -> Vec<InetSocket> {
+    let mut out = Vec::new();
+    for (state, la, lp, ra, rp, pid) in win::tcp_table_v4(false, true) {
+        let local_addr = if la == 0 { "*".to_string() } else { fmt_ipv4(la) };
+        let remote_addr = if rp == 0 && ra == 0 { None } else { Some(fmt_ipv4(ra)) };
+        out.push(InetSocket {
+            pid,
+            proto: "TCP",
+            ipv6: false,
+            local_addr,
+            local_port: lp,
+            remote_addr,
+            remote_port: rp,
+            state: tcp_state_name(state),
+        });
+    }
+    for (la, lp, ra, rp, state, pid) in win::tcp_table_v6(false, true) {
+        let la_s = fmt_ipv6(&la);
+        let local_addr = if la_s == "::" { "*".to_string() } else { format!("[{}]", la_s) };
+        let remote_addr = if rp == 0 { None } else { Some(format!("[{}]", fmt_ipv6(&ra))) };
+        out.push(InetSocket {
+            pid,
+            proto: "TCP",
+            ipv6: true,
+            local_addr,
+            local_port: lp,
+            remote_addr,
+            remote_port: rp,
+            state: tcp_state_name(state),
+        });
+    }
+    for (la, lp, pid) in win::udp_table_v4() {
+        let local_addr = if la == 0 { "*".to_string() } else { fmt_ipv4(la) };
+        out.push(InetSocket {
+            pid,
+            proto: "UDP",
+            ipv6: false,
+            local_addr,
+            local_port: lp,
+            remote_addr: None,
+            remote_port: 0,
+            state: "",
+        });
+    }
+    for (la, lp, pid) in win::udp_table_v6() {
+        let la_s = fmt_ipv6(&la);
+        let local_addr = if la_s == "::" { "*".to_string() } else { format!("[{}]", la_s) };
+        out.push(InetSocket {
+            pid,
+            proto: "UDP",
+            ipv6: true,
+            local_addr,
+            local_port: lp,
+            remote_addr: None,
+            remote_port: 0,
+            state: "",
+        });
+    }
+    out
+}
+
+#[cfg(unix)]
+pub(crate) fn list_inet_sockets() -> Vec<InetSocket> {
+    Vec::new()
 }

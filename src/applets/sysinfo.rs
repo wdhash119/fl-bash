@@ -176,10 +176,12 @@ pub fn uptime(args: &[String], io: &Io, _cwd: &Path) -> i32 {
         return 0;
     }
 
-    // Default format: HH:MM:SS up ..., load average: a, b, c
-    let now_h = (now % 86400) / 3600;
-    let now_m = (now % 3600) / 60;
-    let now_s = now % 60;
+    // Default format: HH:MM:SS up ..., load average: a, b, c (in local time, matching uptime -s and ps)
+    let (offset, _, _) = super::sys_ops::resolve_tz_at(None, false, now);
+    let local_rem = (now + offset).rem_euclid(86400);
+    let now_h = local_rem / 3600;
+    let now_m = (local_rem % 3600) / 60;
+    let now_s = local_rem % 60;
 
     let up_str = format_uptime(uptime_secs);
     io.out(&format!(
