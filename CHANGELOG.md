@@ -38,6 +38,179 @@ All notable changes to `flash-sh` (distributed via `fl-bash`) are documented in 
 - `python tests/jq/run.py`: 181/181. `python tests/windows/wintest.py`: 30/30. `python tests/conformance/run.py`: 462/490 (94.3%), unchanged from 1.0.3; the remaining cases are Windows-environment differences (`/bin/sh` missing, umask/file-mode semantics under Git Bash).
 - GNU comparison: a 252-line script covering `rev`, `column`, `strings`, `hexdump`, `xxd`, `dos2unix`, `unix2dos`, `bc`, the gzip family, zip/unzip listings and `iconv` differs from WSL Debian in 4 lines, all of them the documented `bc` `adr=` field and the two compressed-size figures that follow from fixed-Huffman output.
 
+## [1.0.9] - 2026-12-17
+
+### Fixed
+- **P0 data safety & `v1.0.9` audit regressions (`src/applets/{text,diff}.rs`, `src/builtins.rs`)**:
+  - `uniq`: prevented `uniq in in` in-place truncation by buffering/writing safely when input and output refer to the same file (`F-2`).
+  - `od` / `tac`: preserved shared stdin stream positions across `od -j` and `tac -`, validated `-N 0` file opens, suppressed trailing `0000000` when all opens fail, and rejected conflicting `-S` + format flags (`F-1`, `F-4`, `F08`, `F09`).
+  - `split`: implemented GNU auto-extending suffix widths, `-a` exhaustion exit `1`, `--numeric-suffixes=FROM`, `-e`/`--elide-empty-files`, `-n N|K/N|l/N|l/K/N|r/N|r/K/N`, and bundled short options (`P-1`, `F13`, `APP-18`).
+  - `diff`: unified `diff -q` binary output (`Files ... differ`), echoed original flags in `diff -r` headers, and added descending-`k` Myers tie-breaking with GNU `shift_boundaries` post-pass (`F01`, `F02`, `F-3`, `APP-21`).
+  - `sort` / `join`: added 64-bit exact integer tie-breaking for `sort -n`, `PreKey::GenNum` for `sort -g`, multi-char `-t` rejection, `join -i` file1 casing preservation, default order checks (`--check-order`/`--nocheck-order`), and `join -z` (`APP-03`, `F04`, `APP-15`, `F05`, `APP-16`, `F06`, `APP-11`, `F07`, `APP-17`).
+  - `printf`: returned exit `1` on empty numeric arguments like `printf '%d' ''` (`F12`).
+- **Built-in applets (`src/applets/{sed,grep,awk,xargs,fs_ops}.rs`)**:
+  - `sed`: restricted regex address flags to uppercase `I`/`M` (fixing `/pat/i text`), added `s///M` multi-line substitution, and isolated missing trailing newlines across multiple input files (`APP-01`, `APP-10`, `APP-20`).
+  - `grep`: fixed `-w` on non-word tokens via boundary checks, handled `-r` on single regular files and implicit `.`, and added `--group-separator`, `--no-group-separator`, and `-T` (`APP-02`, `APP-05`, `APP-13`).
+  - `awk`: preserved exit `2` for unreadable files across `END`, formatted exact integers above `1e15`, preserved current-record fields when mutating `FS`/`FPAT`/`FIELDWIDTHS`, and implemented `IGNORECASE` (`APP-06`..`APP-09`).
+  - `xargs`: rejected unclosed quotes with exit `1`, implemented standard exit codes (`123`/`124`/`126`/`127`), and added `-a`/`--arg-file`, `--max-args`, `--max-lines`, `--replace`, `--delimiter`, `--max-chars`, and `--max-procs` (`APP-23`..`APP-25`).
+  - `ls`: human-readable `total` under `-lh`, plus `-m`, `-Q`, `-I`, and `--hide` (`APP-26`, `APP-27`).
+- **Shell language, error recovery & builtins (`src/{ast,parser,jobs,shell,expand,builtins,main}.rs`)**:
+  - Bash 5.3 per-line error recovery (`Flow::CmdAbort`, `Flow::IntArith`, `RedirErr`, `ParamOp::BadSubst`) so expansion/subscript/readonly/integer-arithmetic errors abort the current logical line instead of terminating scripts (`SC-01`).
+  - `[[ -R ]]` / `test -R` nameref tests (`SC-02`/`R-09`), `export -f` & `BASH_FUNC_*%%` inheritance (`SC-05`/`R-03`), unified `CallFrame` stack (`BASH_SOURCE`, `BASH_LINENO`, `FUNCNAME`, `caller`, `SC-06`/`SC-07`/`R-05`), and source-preserving `declare -f`/`type`/`command -V` (`SC-08`/`R-04`).
+  - `local` with no arguments prints current-frame locals only (`SC-09`); `shopt -o`, `set +o`, `set +B`, `xpg_echo`, `sourcepath`, and default-on `globasciiranges` (`SC-10`/`SC-11`/`R-07`).
+  - Special variables `PPID` (Unix `getppid` / Windows `NtQueryInformationProcess`), `UID`, `EUID`, `SHELLOPTS`, `BASHOPTS`, `SRANDOM`, `BASH_EXECUTION_STRING`, `DIRSTACK`, and `SECONDS` assignment baseline (`SC-12`/`SC-13`/`R-01`/`R-02`).
+  - `break`/`continue` argument validation & subshell loop-depth reset (`SC-15`/`SC-16`), `declare -p` associative key quoting (`SC-17`), `times` (`SC-18`), `BASH_COMMAND` expansion (`SC-19`/`R-08`), `RETURN` trap `$?` semantics (`SC-20`), clearing `$_` after assignment-only commands (`SC-21`), `BASH_ENV` (`R-06`), `command_not_found_handle` (`R-10`), `read -i` (`R-11`), and `trap -p` subshell snapshots (`R-12`).
+
+### Performance
+- **Linear-space `diff`, worst-case heuristic & streaming `-q` (`src/applets/diff.rs`)**:
+  - Replaced Myers per-iteration state cloning ($\Theta((N+M)\cdot D)$ memory) with zero-copy `Line<'a>` (`memchr_iter`), open-addressed `u32` line-key interning, missing-line pruning, linear-space bidirectional Myers (1986 §4b), GNU `too_expensive` heuristic (`sqrt(n+m).max(256)`), and incremental $O(N)$ `unified()` hunk tracking (`diff_perm_20k` **49.4×**, `diff_bswap_20k` **15.2×**, `diff_repeat_50k` **12.9×**, `diff` 50k/500 edits peak RAM **110×** lower).
+  - Extended streaming `diff -q` to `-` stdin (`100.0 → 0.9 MiB`, **111×** less RAM) and added streaming normalized-line `diff -q` for `-i`/`-b`/`-w`/`-B`/`--strip-trailing-cr` (`56.7 → 0.8 MiB`, **71×** less RAM, **1.46×** faster).
+- **Constant-memory streaming for 12 text applets & faster `cmp`/`grep`/`sort` (`src/applets/{text,small,grep}.rs`)**:
+  - Converted `head` (negative `-n`/`-c`), `tail`, `uniq`, `nl`, `fold`, `tac`, `comm`, `paste`, `join`, `split`, `base64 -d`, and `od` to constant-memory streaming (**`0.77–1.53 MiB`** peak RAM on 16–128 MiB inputs, **65×–648×** memory reduction; `cut` 100k **-47.3%**).
+  - Added parallel numeric `sort -n` (`par_sort_num`, **-55.8%**), 16-byte zero-alloc parallel `KeyRec` for `sort -f`/`-b`/single `-k` (`sort -f` **3.41×**, `sort -k2` **3.12×**), parallel multi-key merge sort (`1.85×`), and binary min-heap streaming `sort -m` (**1.72×**).
+  - Bumped `cmp` chunk buffer to 128 KiB (**2.86×** on 50 MiB); added exact-line literal fastpath (`^a$` **10.6×**), `whole_buf_mode` multi-line anchors (`grep -E -c` **3.34×**), and 8-thread newline-aligned parallel `grep -c` (`grep -c` literal **1.26×**).
+- **Shell core $O(n^2)$ elimination & zero-regression hotpaths (`src/{parser,pattern,expand,shell,builtins}.rs`)**:
+  - Eliminated $O(K^2)$ `extglob` parsing (**29.1×**), $O(n^2)$/`O(n^3)` parameter replacement & prefix/suffix trimming (`replace_star_2k` **96.0×**, `replace_lit_16k` **29.3×**, `trim_star_16k` **11.1×**), and `${#BIG}`/`${BIG:o:l}` full-string clones (**1.83×**).
+  - Added 16-entry MRU regex cache for `[[ =~ ]]` (**3.25×**), zero-alloc ASCII glob matching (**1.16×**), `Arc<FuncEntry>` + zero-alloc `CallFrame`, single-byte special-variable fast gate, and lazy zero-alloc `printf` locale check (core hotpaths faster than pre-audit `v1.0.9`: `arith_loop` **-3.1%**, `string_ops` **-11.3%**, `func_calls` **-8.2%**).
+- Zero new crate dependencies (17 Windows crates / 18 total in `Cargo.lock`); Windows x64 Dist (`BUILD_STD=1`): **1,986,560 B** (1.89 MiB).
+
+### Verification
+- Added 510-case DP-oracle unit test `linear_myers_matches_dp_oracle` in `src/applets/diff.rs` and `perf_streaming_and_linear_diff_regressions` + `v109_audit_regressions` in [tests/compat_regressions.rs](tests/compat_regressions.rs).
+- **77/77** Rust unit & black-box tests (`cargo test --release --locked`, 48 unit + 29 integration), **181/181** `jq`, **30/30** Windows special, **17/17** Linux process tests, **5/5** standby, **908/908** `compat-edge --suite all` (`exact` improved `860 → 867`, **0 regressions**, Dist == Stable 908/908 parity) & **886/886** `--no-inproc` (`exact` `846 → 853`, **0 regressions**), **460/490** local Windows Conformance (`new_fail: 0`), plus full `v1.0.9` audit replay (`compat-shell fa01..fa20` 40/40, `repro` 22/22, `root` 40/40, worst-case `diff -u` patch reconstruction 4/4).
+
+## [1.0.8] - 2026-12-16
+
+### Fixed
+- **Priority `v1.0.7` (`6234198`) audit regressions (F01–F03)**:
+  - `tee` (F01, `src/applets/text.rs`): implemented 5-mode `--output-error` policy (`warn`, `warn-nopipe`, `exit`, `exit-nopipe`, default) with unbuffered 8 KiB direct fd writes (stdout first, then files), immediate exit 1 without touching later targets on `exit`/`exit-nopipe` open or write failure, and immediate SIGPIPE (`141`) on default broken pipe.
+  - `cmp` (F02, `src/applets/small.rs`): enforced `i64::MAX` upper bound on skip/limit values, supported leading whitespace, `+`/`-0`, `0x` hex, `0` octal, and GNU `k`/`kB`/`KB`/`KiB`..`EiB` suffixes while rejecting `c`/`w`/`b`, used `SeekFrom::Current` on regular files, and switched comparison to an unmonomorphized 8 KiB chunked reader (~2× faster on 5 MB identical inputs).
+  - `base64` (F03, `src/applets/text.rs`): accepted leading ASCII whitespace, `+`, and `-0` in `--wrap`/`-w` while preserving strict `=` padding validation in `-d`.
+- **Shell & builtins (`src/builtins.rs`, `src/expand.rs`, `src/shell.rs`, `src/jobs.rs`)**:
+  - POSIX redirections: ran brace expansion before `expand_nosplit` under `set -o posix` so `printf NEW > {x,y}` fails as an ambiguous redirect without splitting/globbing `$v` or `*.log`.
+  - `unset`: clustered short flags, `-nv`/`-vn` nameref-only deletion with readonly checks, `-v -f` conflict rejection, exit 2 on unknown options, and scalar subscript restriction to `[0]`.
+  - `EXIT` traps & POSIX `return`: prevented self-reinstalled `EXIT` traps from re-firing; returned exit code 2 for top-level/EXIT-trap invalid `return` under `set -o posix`.
+  - `type` / `command` / `hash`: clustered option flags (`-at`/`-ap`/`-aP`/`-af`/`-tf`), `--`, `-f` function bypass, `-P` PATH-only lookup, function definition display, mixed `command -v`/`-V` exit status, and full `hash` (`-r`/`-d`/`-t`/`-p`/`-l`/`--`, cleared on `PATH` change).
+  - `wait`: supported array subscript targets in `-p` (unset before waiting) and forgot waited PIDs under `set -o posix` so re-waiting returns 127.
+  - `printf -v` & `%Q`: truncated `printf -v` values at the first NUL byte and implemented `%Q` (raw precision truncation before shell quoting and field width).
+  - `getopts`: clamped `OPTIND` to `$# + 1`, honored `OPTERR=0`, unset `OPTARG` on non-silent missing option argument, handled leading `::`, and advanced `OPTIND`/`OPTARG` before validating/assigning target variables.
+  - `mapfile` & `umask` & `test`: trimmed whitespace on `mapfile` numeric arguments with `u32` `-O` index wrap; accepted `0..=0o7777` octal masks and printed symbolic output for `umask -S <mode>`; implemented `test`/`[`/`[[` `-ef` via file-ID comparison (hardlinks) and rejected empty paths in `-ef`/`-nt`/`-ot`.
+- **Built-in applets (`src/applets/{fs_ops,sys_ops,text,small,mod}.rs`, `src/fast.rs`)**:
+  - `mv`: rejected `-t`+`-T`, multiple `-t`, and extra `-T` operands; separated interactive flags from `--update=older|none|none-fail`; checked skip policy before hardlink same-file error; compared `lstat` mtime for `-u`; added `--strip-trailing-slashes` and `-b`/`--backup`/`-S`.
+  - `touch`: combined `-r ref -d spec` using ref atime/mtime as base (preserving base offset for pure relative offsets across DST and supporting leading `UTC` TZ tokens); added `-h`/`--no-dereference` (`AT_SYMLINK_NOFOLLOW` / `FILE_FLAG_OPEN_REPARSE_POINT`).
+  - `realpath`: preserved literal `\` in relative output on non-Windows and fixed all 48 `-s`/`-se`/`-L`/`-eL` missing-parent, non-directory-intermediate, and dangling-symlink cases.
+  - `paste` / `nl` / `comm` / `od` / `tail` / `cut` / `tr`: parallel `paste` opens/reads named files before consuming stdin `-`; `nl` detects line-number overflow and honors `RE_DOT_NOT_NULL` in `C`/`C.UTF-8`; `comm` suppresses default order warnings until an unpairable line is seen; `od` adds `--endian`, short aliases (`-D/-O/-h/-l/-I/-L/-F/-H/-X/-S`), shortest round-trip float formatting, and multi-type column padding; `tail` rejects `-2q`; `cut -c` uses byte mode in `C`/`POSIX` locale; `tr` warns on ambiguous octal escapes `> \377`.
+  - `nproc` / `uname` / `sleep`: `nproc` handles `--`, unknown option rejection, Unix `_SC_NPROCESSORS_ONLN` under `--all`, and exported `OMP_NUM_THREADS`/`OMP_THREAD_LIMIT`; `uname` supports `--`/`--help`/`--version`/`-p`/`-i` (`unknown`, omitted in `-a`) and real `libc::uname`; `sleep` supports GNU option permutation, `--`, hex floats (`0x1p-10s`), and `-0`.
+
+### Performance & Binary Size
+- Outlined `unset_builtin` and cold builtins, deduplicated cold error formatters (`err_msg`/`err_extra`/`err_val`/`err_arg_for`, `Shell::err_kv`/`err_kv2`), merged `od` float formatting (removing the sole `f32::parse` monomorphization), de-monomorphized `cmp_readers`, and reused `HashMap<String, String>` for `hash_tbl`.
+- Paired A/B vs official `v1.0.7` Dist: all 6 core long shell loops faster (**-1.3% to -5.3%**), `cmp` 5 MB **-50.8%**, `cut -c` in `C` locale **-40.1%**, `unset` **-7.6%**, `mapfile` **-7.3%**.
+- Zero new crate dependencies (17 Windows crates / 18 total in `Cargo.lock`).
+- Windows x64 Dist (`BUILD_STD=1`, nightly `6c709eb42`): **1,892,352 B** (1.80 MiB, +9.7 KB vs `v1.0.7`); Windows x64 Stable MSVC Release: **2,227,200 B** (2.12 MiB).
+
+### Verification
+- Added `v107_6234198_audit_regressions` (including `#[cfg(unix)]` cases) in [tests/compat_regressions.rs](tests/compat_regressions.rs).
+- **74/74** Rust unit & black-box tests (`cargo test --release --locked`, 47 unit + 27 integration), **181/181** `jq`, **30/30** Windows special, **5/5** standby, **908/908** `compat-edge --suite all` & **886/886** `--no-inproc` (**0 regressions** vs `main` baseline, Dist == Stable 908/908 parity), **772/785** WinSuite (`new_fail: 0`), **462/490** Windows CI Conformance (460/490 local), **485/490 (99.0%)** Linux Conformance vs GNU Bash, and **38/38** unpacked MCP self-tests.
+
+## [1.0.7] - 2026-12-15
+
+### Performance
+- **Directory enumeration fast paths (`src/applets/fs_ops.rs`, `src/applets/find.rs`)**:
+  - `ls`: added plain-listing fast path (zero `PathBuf` allocations and zero `symlink_metadata` syscalls); reused `DirEntry::file_type()` and Windows `DirEntry::metadata()` (`WIN32_FIND_DATAW`) cached in `LsEntry` across long formatting and block totals.
+  - `find`: reused `DirEntry::file_type()` for `-type` and directory traversal, conditionally cached Windows `DirEntry::metadata()` only when `expr_needs_meta()` requires attributes (`-size`/`-mtime`/`-printf`), and reused DFS path buffers.
+  - `du`: cached Windows `DirEntry::metadata()` during walk and inline-accumulated hidden leaf entries without sorting when `depth >= max_depth`.
+  - Added reproducible benchmark script [bench/dir_enum_bench.py](bench/dir_enum_bench.py).
+  - Paired A/B benchmarks on 3,000-file trees (`v1.0.7` Dist vs `v1.0.6` Dist & Git Bash): `ls` **9.09×** (289.9 → 31.9 ms, 0.20× of Git Bash), `ls -l` **8.37×** (301.1 → 36.0 ms, 0.05×), `ls -F` **10.37×** (314.0 → 30.3 ms, 0.05×), `ls -lt` **8.48×** (242.3 → 28.6 ms), `ls -R` **7.99×** (251.6 → 31.5 ms), `find -type f` **9.28×** (224.3 → 24.2 ms, 0.16×), `find -type f -size +0c` **12.91×** (317.2 → 24.6 ms, 0.05×), `du -s` **6.83×** (144.3 → 21.1 ms, 0.05×).
+
+### Fixed
+- **`7e49830` regression (`src/applets/find.rs`)**:
+  - Switched `find -regex` matching to `regex::bytes::Regex` so `LC_ALL=C find ... -regex '.*'` no longer fails regex compilation under `(?-u)`.
+- **Shell & builtins (`src/builtins.rs`, `src/expand.rs`, `src/shell.rs`)**:
+  - `cd` / `pushd` / `popd` / `dirs` (FL-01): added `-L`/`-P`/`-e`/`-@`/`--`, `CDPATH`, `OLDPWD` guard when `PWD` is unset, and full Bash stack semantics (`-n`, `+N`/`-N`, literal `-n` push, swap-before-cd, `~` shortening).
+  - `IFS` word splitting (FL-07): fixed splitting of unquoted literals inside `${v:-...}`/`${v:+...}` while preserving quoted/escaped segments, and aligned unquoted `$@`/`$*`/`${a[@]}`/`${a[*]}` `IFS[0]` joining and leading-whitespace absorption with Bash.
+  - `read` (FL-08): bypassed whitespace fast path when `IFS` contains non-whitespace delimiters, stripped a single trailing non-whitespace `IFS` delimiter on the last variable when no surplus fields exist, and preserved backslash escapes for `read -a`.
+  - Parameter `@` transforms (FL-09): returned unset state for unset vars, emitted per-byte UTF-8 octal for control chars in `@Q`, honored `C` locale in `@U`/`@L`/`@u`/case-mod, restricted `@k`/`@K` key-value formatting to whole arrays, and aligned `@A`/`@a` on positional params, empty assoc arrays, and declared-unset arrays.
+  - `printf` (FL-11): strict option parsing (`-v`/`--` only, unknown options return 2), separated signed/unsigned/float/hex-float parsing (`strtoimax`/`strtoumax`/`strtod`) with partial output + exit status 1, preserved `-0.0`, C-locale char constants, and missing hex/unicode digit warnings.
+  - POSIX special builtins & `umask`/`ulimit`: persisted prefix assignments on special builtins under `set -o posix` (including `export`/`readonly` decl-assigns) and aborted on missing `.` targets; added symbolic `umask` (`u=rwx,g=rx,o=`) and real Unix `getrlimit`/`setrlimit` for `ulimit`.
+- **Built-in applets (`src/applets/{text,fs_ops,grep,sys_ops,diff,small,mod}.rs`, `src/fast.rs`)**:
+  - `shuf` (FL-02), `tr` (FL-03, incl. `[=c=]` and octal overflow), `cut` (FL-04, NUL `-d ''`/`--output-delimiter=''` and strict validation), `grep` (FL-05, strip `\r` only on Windows text mode), `mktemp` (FL-06), `env` / `printenv` (FL-10, `--` assignments, bundled flags, `-C`/`-0` validation, temp-assign passthrough).
+  - `seq` (FL-12): exact scaled `i128` decimal path (values beyond `i64::MAX` / `2^53`, scientific notation, exact endpoints), hex floats, `-w` width calculation, strict `-f` validation.
+  - `expr` (FL-13): arbitrary-precision integer arithmetic, `00`/`-00` falsiness, short-circuit `|`/`&` with syntax-checked skipped RHS, locale-aware string ops, and a dedicated POSIX BRE leftmost-longest matcher with `\1`..`\9` backreferences.
+  - `wc` (FL-14): control/NUL word characters, chunk-safe GNU Unicode whitespace classification, `--total=auto|always|only|never`, `--files0-from=F`.
+  - `basename` / `dirname` (FL-15): strict option stop (`+as:z`), bundled `-zs.txt`, `POSIXLY_CORRECT` handling.
+  - Prior `f938ce1` sweep: raw-byte `diff`, directory-safe `cmp` with hex/repeated `-i`/`-n` and dual-stdin `- -`, validated symbolic/octal `mkdir -m` and `rmdir -pv`, directory/`TZ`/`-r`/`-t` `touch`, Unix sparse-block & inode-dedup `du` with `DU_BLOCK_SIZE`/`BLOCK_SIZE`/`BLOCKSIZE`, `tee` write/flush & `-p`/SIGPIPE handling, `base64 -d` non-zero padding rejection, `comm` NUL/conflicting `--output-delimiter`, and `od` `-tf4`/`-tf8`/`-a`/`z`/LCM width/hex `-j`.
+
+### Binary Size & Dependencies
+- Zero new crate dependencies (17 Windows crates / 18 total in `Cargo.lock`).
+- Windows x64 Dist (`BUILD_STD=1`, nightly `995a63205`): **1,882,624 B** (1.80 MiB, +78.3 KB vs `v1.0.6`); Windows x64 Stable MSVC Release: **2,215,936 B** (2.11 MiB).
+
+### Verification
+- Added `v106_f938ce1_compat_regressions` in [tests/compat_regressions.rs](tests/compat_regressions.rs).
+- **73/73** Rust unit & black-box tests (`cargo test --release --locked`, 47 unit + 26 integration), **181/181** `jq`, **30/30** Windows special, **5/5** standby, **908/908** `compat-edge --suite all` & **886/886** `--no-inproc` (**0 regressions** vs `main` baseline), **460/490** Windows Conformance, **485/490 (99.0%)** Linux Conformance vs GNU Bash, and **38/38** unpacked MCP self-tests.
+
+## [1.0.6] - 2026-12-14
+
+### Fixed
+- **Deep shell & expansion compatibility (`src/shell.rs`, `src/parser.rs`, `src/expand.rs`, `src/arith.rs`, `src/builtins.rs`)**:
+  - Resolved all **61/61** double-reference-confirmed diffs from the 200 new deep edge cases (`deep-*`), covering dynamic/moved fd propagation (`>&-`/`{fd}>&-`), `set -u` exit semantics (`-u` 127 vs `-eu` 1), `trap RETURN`/`ERR` across `source`/subshells/pipelines, RHS-before-LHS arithmetic assignment & nameref subscript side effects, `${v@A}`/`${v@K}`/`${v@P}`, `shopt -s nocasematch` parameter substitutions, `read` negative/invalid `-n`/`-N` validation, `extglob` stripping, `<<-` heredoc tab-stripping with line continuations, and prefix temporary assignments (`K=v M=$K env`, `K=v export K`).
+  - Fixed `printf` precision/format edge cases (`%.*s` with negative precision, `%#08x`, `%.0d`, `%#.0o`, `%b` octal escapes), `diff -wB`/`-bB` blank-line whitespace handling, and `test -e ''`.
+- **Built-in `jq`, `awk`, `date`, `tr`/`wc`/`od`/`cmp`/`comm` (`src/applets/*`)**:
+  - `jq`: exact decimal comparison for large integer literals (`1000000000000000001 == 1000000000000000000`), `1e309 * 0 -> null`, `i128` modulo precision, `null | has(...)`, multi-target `|= empty`, `from_entries` `Value` key, and multi-file error continuation.
+  - `awk` / `date`: 3-arg `match(..., arr)` start/length, 4-arg `split(..., sep)`, `FPAT`, `FIELDWIDTHS`; GNU `date` negative fractional `@` epochs, DST spring-forward gap rejection, IANA `TZ` transitions, ISO `%G/%g/%V`, `%U`/`%W`, `%3N`/`%0e`/`%c`, and `--rfc-3339`.
+  - `tr` extra-operand validation, `wc -m -L` UTF-8 display width, `od -j` past-EOF rejection, `cmp -i` skip offsets, and `comm` unsorted-input status.
+- **10-module downstream applet compatibility sweep (`src/applets/{text,sed,sums,find,fs_ops}.rs`, `src/pattern.rs`, `src/fast.rs`)**:
+  - `head` / `tail`: exact bounded fd reads for `head -c` (no pipe over-read), saturating oversized counts to `u64::MAX`, obsolete `-2q`/`-2c` count forms.
+  - `cat` / `tac` / `fold`: unified cross-file `cat` state (`-n`/`-b`/`-s`/`-E` showing CRLF as `^M$` even without `-v`); `tac -s ''` (NUL separator), right-to-left overlapping separator search, and missing `-s` arg rejection; `fold -b` control handling and `-w 1` column wrap.
+  - `uniq`: GNU 3-boolean output model (`-du`/`-Du`/`-cD`), `--all-repeated[=none|prepend|separate]`, `--group[=separate|prepend|append|both]`, UTF-8 char stepping for `-w`/`-s` vs `LC_ALL=C`, `-z -f` newline field separator, long-option and extra-operand validation.
+  - `paste` / `nl`: `paste -d` `\r`/`\b`/`\f`/`\v` escapes, trailing-`\` rejection, and `-s` missing-file continuation; `nl` logical page sections (`\:\:\:`/`\:\:`/`\:`, `-p`, `-h`/`-f`/`-d`/`-l`) and strict option validation.
+  - `sed`: reject 2-address `q`/`Q`, fix `Addr::Last` EOF range closing (`1,$c`/`$,$c` vs unclosed `/a/,/b/c`), `N` skipping range bounds, `q` trailing separator, and `-s` cross-file unterminated state.
+  - `md5sum` / `sha256sum`: reject conflicting check/generate flags, `\`, `\n`, `\r` filename escaping/unescaping, BSD `--tag` `-c` verification, blank & `#` comment lines under `--strict`, and stderr open errors under `--status`.
+  - `find` / `ls` / `realpath`: real Unix `ctime`, signed future ages (`-mmin -0`/`-mtime 0`), strict `-size`/`-type`/`-xtype`, default Emacs `-regex` + `-regextype`, `LC_ALL=C` POSIX classes, gnulib `%f`; `ls` last-sort-wins (`-tS`/`-St`), order-independent `-ul`/`-lu`, `-v` version sort, `--group-directories-first` with `-r`, `-F dirlink`, `-L`/`-lL` broken symlinks, `POSIXLY_CORRECT` 512-byte blocks; `realpath` 3-way canonicalization (`AllButLast`/`Existing`/`Missing`), `-se`, and strict `--relative-to`/`--relative-base` validation.
+
+### Performance & Binary Size
+- Deduplicated cold error/formatting paths across shell core and applets, unified `head`/`tail` option parsing, added fast slice copy in `cat` and single-syscall `canonicalize` fast path in `realpath`.
+- Zero new dependencies (17 Windows crates / 18 total in `Cargo.lock`). Windows x64 Dist (`BUILD_STD=1`) is **1,804,288 B** (−1,024 B vs v1.0.5); Stable Release is **2,258,432 B** (−8,704 B vs v1.0.5).
+- Paired A/B benchmarks vs v1.0.5 Dist are neutral to faster across core shell and touched applets (`tac` −27.1%, `nl` −5.0%, `cat` −5.4%, `arith_loop` −3.2%, `redirect` −6.1%, `read_chars` −7.8%, `realpath` −1.4%).
+
+### Verification
+- Expanded [tests/compat-edge](tests/compat-edge/README.md) to **908 cases / 2,680 runs** (`+200` deep cases + 10 downstream focused suites + 24 focused `jq` cases): 0 confirmed diffs on all 502 extended cases (`61 → 0`), 58/61 resolved in first downstream round, 10/10 modules verified in second downstream round (396/396 matrix groups, 0 regressions).
+- 72/72 Rust unit & black-box tests (`cargo test --release --locked`), 5/5 standby, 181/181 jq, 30/30 Windows special, 460/490 Conformance, 772/785 WinSuite, 38/38 unpacked MCP self-tests.
+
+## [1.0.5] - 2026-12-13
+
+### Fixed
+- **Redirections and noclobber (`src/shell.rs`, `src/parser.rs`)**: enforce `set -C` (`noclobber`) on `&>` / `>&` redirections; reject unsupported dynamic file descriptor assignments (`exec {fd}>file`) before creating or truncating targets; fix fd-move (`>&-` / `{fd}>&-`) propagation across lists and subshells.
+- **`lastpipe` and control flow (`src/shell.rs`, `src/builtins.rs`)**: propagate `exit`, `return`, `break`, `continue`, `EXIT`/`ERR` traps, and `getopts` state cleanly from `lastpipe` final stages and sourced scripts.
+- **Typed arrays, compound append & expansion (`src/shell.rs`, `src/expand.rs`, `src/builtins.rs`)**: fix v1.0.4 regression where `m+=([k]+=B [next]=C)` on associative arrays dropped subsequent keys; honor `-i`/`-u`/`-l` attributes on indexed and associative array elements, `read`, and `printf -v`; fix empty array parameter expansion, `local -I`, `export -n` on locals, `extglob` replacements, and `[[ -v 'm[$k]' ]]`.
+- **NUL bytes and text applets (`src/builtins.rs`, `src/applets/*`)**: preserve NUL-byte counting and stream position in `read -n/-N`; fix `base64 -d` strict validation of incomplete/corrupt input; align `grep`, `sed -z`, `awk` regex `RS`/`RT`, `sort -n` signed numbers, `cut -b` overlapping ranges, and `cmp` exit/output edge cases with GNU tools.
+
+### Performance & Binary Size
+- **Shell & pipeline engine (`src/shell.rs`, `src/arith.rs`, `src/builtins.rs`)**: increase Windows anonymous pipe buffers to 256 KiB; add `Value::Int(i64)` and compiled `for (( ))` arithmetic expressions with `FxHashMap` parse cache; fuse common stateless 2-stage pipelines (`cat <file> | grep/egrep/fgrep`, `sort | head -n K`) without spawning extra threads or pipes; use `memchr` in `read`.
+- **Built-in applets (`src/applets/text.rs`, `grep.rs`, `awk.rs`, `sed.rs`, `sums.rs`)**:
+  - `sort`: 16-byte 8-byte-prefix-packed `PlainRec`, multi-core `std::thread::scope` parallel merge sort, and zero-allocation streaming top-K max-heap for `sort | head` (up to **12.8×** faster on 200k-line `sort | head -n 5`, **4.1×** faster on full 200k-line `sort`).
+  - `grep`: 256 KiB whole-buffer SIMD `memmem`/regex scanning and deterministic multi-file parallel scanning for `grep -rn` (**2.5×–3.6×** faster on 50 MiB logs and 500-file trees; `cat | grep -c` **3.2×** faster).
+  - `awk` / `sed` / `base64` / `wc` / `sha256sum`: zero-alloc single-byte `RS` reading and lazy field slicing in `awk` (**2.6×**); chunked `memmem` literal `s///g` in `sed` (**2.4×**); single-pass streaming `base64` encoder (**2.7×**); $O(1)$ `wc -c` stat + SIMD `wc -l` (**3.2×–6.8×**); 256 KiB read buffer + `opt-level = 3` on `sha2` (**2.0×**).
+  - Reversed the v1.0.4 `pipeline_12` (+1.5%) and `standby_mix` (+0.9%) regressions to **−45.9%** and **−8.3%**.
+- **Smaller binary with fewer dependencies**: disabled default features on `md-5`/`sha2` (removing `const-oid`; 17 Windows crates total), shared a non-generic `compact_sort` for cold metadata sorts, and eliminated dead AST `PartialEq`/`Clone` and remaining SipHash maps. Dist binary is **1,805,312 B** (−512 B vs v1.0.4); Stable Release is **2,267,136 B** (−43,520 B vs v1.0.4).
+
+### Verification
+- Expanded [tests/compat-edge](tests/compat-edge/README.md) with 302 extended edge cases (708 total across `cases.txt` + `extended.txt`, 0 confirmed diffs on the 302 extended cases; base diffs reduced from 9 to 8 after fixing `exec {fd}>file`).
+- 68/68 Rust unit & black-box tests, 5/5 standby, 181/181 jq, 30/30 Windows special, 19/19 randomized sort + 7/7 100k parallel sort checks, 460/490 Conformance, 772/785 WinSuite.
+
+## [1.0.4] - 2026-12-12
+
+### Fixed
+- **Shell invocation and redirection**: `-n` checks syntax without running commands or creating files. Handle combined flags, `--`, `-s`, and invalid options consistently. Reject ambiguous redirections, including `$(<file)` with a multi-field target, before opening a file.
+- **Execution and scope**: correct `errexit` and `ERR` trap propagation, `BASH_SUBSHELL`, trace output descriptors, `local -`, `declare -g`, temporary assignments, and `wait -n -p`. Subshells no longer consume their parent's jobs.
+- **Expansion and input**: preserve empty quoted fields during IFS splitting, handle sparse arrays and name references to array elements, and respect case attributes. `read -n/-N` counts UTF-8 characters. `mapfile` and `readarray` handle callbacks, custom delimiters, offsets and limited reads without consuming later records.
+- **Text tools**: distinguish NUL-delimited records (`grep -z`) from NUL-terminated filenames (`-Z`); fix match limits, context and status. Correct `sed` zero-address ranges, `sort -V` and multi-key ties, and `head`, `tail` and `wc` handling of zero counts, missing files, directories and shared input.
+
+### Performance
+- Avoid copying whole arrays for common queries and updates. Batch unrestricted `mapfile` reads, reuse sort keys and reduce redundant command lookup and file handling. No new dependencies.
+
+### Verification and limits
+- Added 17 black-box Rust tests and a [406-case differential suite](tests/compat-edge/README.md) covering script files, `-c`, standby and CLI options. Against Git for Windows Bash 5.3.15, the number of cases with differing exit status, stdout or final files fell from 179 in v1.0.3 to 9. Another 24 differ only in stderr bytes. These are selected cases, not a general compatibility rate.
+- **Known differences**: avoid `exec {fd}>file` (the target can be truncated before the unsupported command fails). A later syntax error can prevent earlier lines from executing. Alias expansion, shared script stdin, CRLF, read timeouts, POSIX longest matches and non-BMP characters also have differences from the reference.
+
 ## [1.0.3] - 2026-12-05
 
 ### Fixed

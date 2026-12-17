@@ -36,9 +36,10 @@ fn hex(b: &[u8]) -> String {
     s
 }
 
+#[inline(never)]
 fn digest(algo: Algo, r: &mut dyn Read) -> std::io::Result<String> {
     use md5::Digest;
-    let mut buf = vec![0u8; 64 * 1024];
+    let mut buf = vec![0u8; 256 * 1024];
     match algo {
         Algo::Md5 => {
             let mut h = md5::Md5::new();
@@ -72,8 +73,9 @@ struct Ctx<'a> {
 }
 
 impl Ctx<'_> {
-    fn err(&self, s: String) {
-        self.io.write(2, format!("{}: {}\n", self.algo.name(), s).as_bytes());
+    #[inline(never)]
+    fn errf(&self, args: std::fmt::Arguments<'_>) {
+        self.io.errf(format_args!("{}: {}\n", self.algo.name(), args));
     }
     fn hash_operand_kind(&self, name: &str) -> Result<String, (bool, String)> {
         if name == "-" {
@@ -98,9 +100,49 @@ impl Ctx<'_> {
     }
 }
 
+fn needs_escape(s: &str) -> bool {
+    s.bytes().any(|b| matches!(b, b'\\' | b'\n' | b'\r'))
+}
+
+fn escape_name(s: &str, lead_slash: bool) -> String {
+    let mut out = String::with_capacity(s.len() + 4);
+    if lead_slash {
+        out.push('\\');
+    }
+    for c in s.chars() {
+        match c {
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            _ => out.push(c),
+        }
+    }
+    out
+}
+
+fn unescape_name(s: &str) -> Option<String> {
+    let mut out = String::with_capacity(s.len());
+    let mut chars = s.chars();
+    while let Some(c) = chars.next() {
+        if c == '\\' {
+            match chars.next()? {
+                '\\' => out.push('\\'),
+                'n' => out.push('\n'),
+                'r' => out.push('\r'),
+                _ => return None,
+            }
+        } else {
+            out.push(c);
+        }
+    }
+    Some(out)
+}
+
+#[inline(never)]
 pub fn run(algo: Algo, args: Vec<String>, io: &Io, cwd: PathBuf) -> i32 {
     let ctx = Ctx { io, cwd, algo };
-    let (mut check, mut quiet, mut status, mut binary, mut tag, mut zero) = (false, false, false, false, false, false);
+    let (mut check, mut quiet, mut status, mut binary, mut binary_set, mut tag, mut zero) =
+        (false, false, false, false, false, false, false);
     let (mut warn, mut strict, mut ignore_missing) = (false, false, false);
     let mut files = vec![];
     let mut opts_done = false;
@@ -114,8 +156,8 @@ pub fn run(algo: Algo, args: Vec<String>, io: &Io, cwd: PathBuf) -> i32 {
             "-c" | "--check" => check = true,
             "--quiet" => quiet = true,
             "--status" => status = true,
-            "-b" | "--binary" => binary = true,
-            "-t" | "--text" => binary = false,
+            "-b" | "--binary" => { binary = true; binary_set = true; }
+            "-t" | "--text" => { binary = false; binary_set = true; }
             "--tag" => tag = true,
             "-z" | "--zero" => zero = true,
             "-w" | "--warn" => warn = true,
@@ -125,21 +167,53 @@ pub fn run(algo: Algo, args: Vec<String>, io: &Io, cwd: PathBuf) -> i32 {
                 for c in s[1..].chars() {
                     match c {
                         'c' => check = true,
-                        'b' => binary = true,
-                        't' => binary = false,
+                        'b' => { binary = true; binary_set = true; }
+                        't' => { binary = false; binary_set = true; }
                         'w' => warn = true,
                         'z' => zero = true,
                         _ => {
-                            ctx.err(format!("invalid option -- '{}'", c));
+                            crate::applets::err_invalid_opt(io, algo.name(), c);
                             return 1;
                         }
                     }
                 }
             }
             _ => {
-                ctx.err(format!("unrecognized option '{}'", a));
+                crate::applets::err_unrec_opt(io, algo.name(), a);
                 return 1;
             }
+        }
+    }
+    if check {
+        let bad_msg = if binary_set {
+            Some("the --binary and --text options are meaningless when verifying checksums")
+        } else if zero {
+            Some("the --zero option is not supported when verifying checksums")
+        } else if tag {
+            Some("the --tag option is meaningless when verifying checksums")
+        } else {
+            None
+        };
+        if let Some(m) = bad_msg {
+            ctx.errf(format_args!("{}", m));
+            return 1;
+        }
+    } else {
+        for (flag, opt) in [
+            (quiet, "--quiet"),
+            (status, "--status"),
+            (strict, "--strict"),
+            (ignore_missing, "--ignore-missing"),
+            (warn, "--warn"),
+        ] {
+            if flag {
+                ctx.errf(format_args!("the {} option is meaningful only when verifying checksums", opt));
+                return 1;
+            }
+        }
+        if tag && binary_set && !binary {
+            ctx.errf(format_args!("--tag does not support --text mode"));
+            return 1;
         }
     }
     if files.is_empty() {
@@ -151,25 +225,33 @@ pub fn run(algo: Algo, args: Vec<String>, io: &Io, cwd: PathBuf) -> i32 {
     };
     let mut out = std::io::BufWriter::new(&*out_fd);
     let mut st = 0;
+    let algo_upper = match algo {
+        Algo::Md5 => "MD5",
+        Algo::Sha256 => "SHA256",
+    };
     if !check {
+        let eol: &[u8] = if zero { b"\0" } else { b"\n" };
         for f in &files {
             match ctx.hash_operand(f) {
                 Ok(h) => {
-                    let line = if tag {
-                        let t = match algo {
-                            Algo::Md5 => "MD5",
-                            Algo::Sha256 => "SHA256",
-                        };
-                        format!("{} ({}) = {}", t, f, h)
+                    let esc = !zero && needs_escape(f);
+                    let esc_s;
+                    let (lead, disp) = if esc {
+                        esc_s = escape_name(f, false);
+                        ("\\", esc_s.as_str())
                     } else {
-                        format!("{} {}{}", h, if binary { '*' } else { ' ' }, f)
+                        ("", f.as_str())
                     };
-                    let _ = out.write_all(line.as_bytes());
-                    let _ = out.write_all(if zero { b"\0" } else { b"\n" });
+                    if tag {
+                        let _ = write!(out, "{}{} ({}) = {}", lead, algo_upper, disp, h);
+                    } else {
+                        let _ = write!(out, "{}{} {}{}", lead, h, if binary { '*' } else { ' ' }, disp);
+                    }
+                    let _ = out.write_all(eol);
                 }
                 Err(e) => {
                     let _ = out.flush();
-                    ctx.err(format!("{}: {}", f, e));
+                    ctx.errf(format_args!("{}: {}", f, e));
                     st = 1;
                 }
             }
@@ -180,11 +262,9 @@ pub fn run(algo: Algo, args: Vec<String>, io: &Io, cwd: PathBuf) -> i32 {
         };
     }
     // --check
-    let (mut bad, mut unreadable, mut improper, mut verified, mut valid_lines) = (0usize, 0usize, 0usize, 0usize, 0usize);
-    let algo_upper = match algo {
-        Algo::Md5 => "MD5",
-        Algo::Sha256 => "SHA256",
-    };
+    let n = algo.hex_len();
+    let tag_prefix = format!("{} (", algo_upper);
+    let mut overall_fail = false;
     for list in &files {
         let mut text = String::new();
         let r = if list == "-" {
@@ -199,40 +279,70 @@ pub fn run(algo: Algo, args: Vec<String>, io: &Io, cwd: PathBuf) -> i32 {
             std::fs::read_to_string(crate::path::resolve(&ctx.cwd, list)).map(|t| text = t)
         };
         if let Err(e) = r {
-            ctx.err(format!("{}: {}", list, crate::shell::io_err_text(&e)));
-            st = 1;
+            ctx.errf(format_args!("{}: {}", list, crate::shell::io_err_text(&e)));
+            overall_fail = true;
             continue;
         }
         let disp_list = if list == "-" { "standard input" } else { list.as_str() };
+        let (mut bad, mut unreadable, mut improper, mut verified, mut valid_lines) =
+            (0usize, 0usize, 0usize, 0usize, 0usize);
         for (idx, line) in text.lines().enumerate() {
             let line = line.strip_suffix('\r').unwrap_or(line);
-            let n = algo.hex_len();
-            let ok_fmt = line.len() > n + 2
-                && line.as_bytes()[..n].iter().all(|b| b.is_ascii_hexdigit())
-                && line.as_bytes()[n] == b' '
-                && matches!(line.as_bytes()[n + 1], b' ' | b'*');
-            if !ok_fmt {
-                improper += 1;
-                if warn && !status {
-                    ctx.err(format!("{}: {}: improperly formatted {} checksum line", disp_list, idx + 1, algo_upper));
-                }
+            let trimmed = line.trim_start_matches([' ', '\t']);
+            if trimmed.is_empty() || trimmed.starts_with('#') {
                 continue;
             }
+            let (escaped, rest) = match line.strip_prefix('\\') {
+                Some(r) => (true, r),
+                None => (false, line),
+            };
+            let parsed: Option<(String, &str)> = if let Some(after) = rest.strip_prefix(&tag_prefix) {
+                after.rsplit_once(") = ").and_then(|(raw_name, hex_part)| {
+                    if hex_part.len() == n && hex_part.bytes().all(|b| b.is_ascii_hexdigit()) {
+                        Some((hex_part.to_ascii_lowercase(), raw_name))
+                    } else {
+                        None
+                    }
+                })
+            } else if rest.len() > n + 2
+                && rest.as_bytes()[..n].iter().all(|b| b.is_ascii_hexdigit())
+                && rest.as_bytes()[n] == b' '
+                && matches!(rest.as_bytes()[n + 1], b' ' | b'*')
+            {
+                Some((rest[..n].to_ascii_lowercase(), &rest[n + 2..]))
+            } else {
+                None
+            };
+            let Some((want, real_name)) = parsed.and_then(|(want, raw_name)| {
+                let real = if escaped { unescape_name(raw_name)? } else { raw_name.to_string() };
+                Some((want, real))
+            }) else {
+                improper += 1;
+                if warn && !status {
+                    ctx.errf(format_args!("{}: {}: improperly formatted {} checksum line", disp_list, idx + 1, algo_upper));
+                }
+                continue;
+            };
             valid_lines += 1;
-            let want = line[..n].to_ascii_lowercase();
-            let name = &line[n + 2..];
-            match ctx.hash_operand_kind(name) {
+            let esc_disp;
+            let disp_name = if needs_escape(&real_name) {
+                esc_disp = escape_name(&real_name, true);
+                esc_disp.as_str()
+            } else {
+                real_name.as_str()
+            };
+            match ctx.hash_operand_kind(&real_name) {
                 Ok(h) if h == want => {
                     verified += 1;
                     if !quiet && !status {
-                        let _ = writeln!(out, "{}: OK", name);
+                        let _ = writeln!(out, "{}: OK", disp_name);
                     }
                 }
                 Ok(_) => {
                     verified += 1;
                     bad += 1;
                     if !status {
-                        let _ = writeln!(out, "{}: FAILED", name);
+                        let _ = writeln!(out, "{}: FAILED", disp_name);
                     }
                 }
                 Err((not_found, e)) => {
@@ -241,41 +351,57 @@ pub fn run(algo: Algo, args: Vec<String>, io: &Io, cwd: PathBuf) -> i32 {
                     }
                     unreadable += 1;
                     let _ = out.flush();
+                    ctx.errf(format_args!("{}: {}", disp_name, e));
                     if !status {
-                        ctx.err(format!("{}: {}", name, e));
-                        let _ = writeln!(out, "{}: FAILED open or read", name);
+                        let _ = writeln!(out, "{}: FAILED open or read", disp_name);
                     }
                 }
             }
         }
-    }
-    let _ = out.flush();
-    if !status {
-        if improper > 0 && !warn {
-            ctx.err(format!("WARNING: {} line{} improperly formatted", improper, if improper == 1 { " is" } else { "s are" }));
+        let _ = out.flush();
+        if valid_lines == 0 {
+            ctx.errf(format_args!("{}: no properly formatted checksum lines found", disp_list));
+            overall_fail = true;
+            continue;
         }
-        if unreadable > 0 {
-            ctx.err(format!("WARNING: {} listed file{} could not be read", unreadable, if unreadable == 1 { "" } else { "s" }));
-        }
-        if bad > 0 {
-            ctx.err(format!("WARNING: {} computed checksum{} did NOT match", bad, if bad == 1 { "" } else { "s" }));
-        }
-    }
-    if improper > 0 && valid_lines == 0 {
         if !status {
-            ctx.err(format!("{}: no properly formatted checksum lines found", files.join(" ")));
+            if improper > 0 && !warn {
+                ctx.errf(format_args!("WARNING: {} line{} improperly formatted", improper, if improper == 1 { " is" } else { "s are" }));
+            }
+            if unreadable > 0 {
+                ctx.errf(format_args!("WARNING: {} listed file{} could not be read", unreadable, if unreadable == 1 { "" } else { "s" }));
+            }
+            if bad > 0 {
+                ctx.errf(format_args!("WARNING: {} computed checksum{} did NOT match", bad, if bad == 1 { "" } else { "s" }));
+            }
         }
-        return 1;
-    }
-    if ignore_missing && valid_lines > 0 && verified == 0 && unreadable == 0 {
-        if !status {
-            ctx.err(format!("{}: no file was verified", files.join(" ")));
+        if ignore_missing && verified == 0 && unreadable == 0 {
+            if !status {
+                ctx.errf(format_args!("{}: no file was verified", disp_list));
+            }
+            overall_fail = true;
         }
-        return 1;
+        if bad > 0 || unreadable > 0 || (strict && improper > 0) {
+            overall_fail = true;
+        }
     }
-    if bad > 0 || unreadable > 0 || (strict && improper > 0) {
-        1
-    } else {
-        st
+    if overall_fail { 1 } else { 0 }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn escape_unescape_filenames() {
+        assert!(!needs_escape("plain/file.txt"));
+        assert!(needs_escape("a\\b"));
+        assert!(needs_escape("a\nb"));
+        assert!(needs_escape("a\rb"));
+        assert_eq!(escape_name("a\\b\nc\rd", false), "a\\\\b\\nc\\rd");
+        assert_eq!(escape_name("a\\b\nc\rd", true), "\\a\\\\b\\nc\\rd");
+        assert_eq!(unescape_name("a\\\\b\\nc\\rd").as_deref(), Some("a\\b\nc\rd"));
+        assert_eq!(unescape_name("bad\\x"), None);
+        assert_eq!(unescape_name("trail\\"), None);
     }
 }

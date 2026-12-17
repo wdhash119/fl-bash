@@ -1,0 +1,216 @@
+[
+  {
+    "tag": "numbers/large-precise-comparison",
+    "args": [
+      "-c",
+      ".a == .b"
+    ],
+    "stdin": "{\"a\":9007199254740992,\"b\":9007199254740993}"
+  },
+  {
+    "tag": "numbers/subnormal-comparison",
+    "args": [
+      "-c",
+      ". == 0"
+    ],
+    "stdin": "1e-324"
+  },
+  {
+    "tag": "numbers/small-integer-comparison-control",
+    "args": [
+      "-c",
+      ".a == .b"
+    ],
+    "stdin": "{\"a\":12,\"b\":13}"
+  },
+  {
+    "tag": "numbers/overflow-multiplication",
+    "args": [
+      "-c",
+      ".*0"
+    ],
+    "stdin": "1e309"
+  },
+  {
+    "tag": "numbers/large-remainder",
+    "args": [
+      "-c",
+      ".%2"
+    ],
+    "stdin": "9223372036854775807"
+  },
+  {
+    "tag": "null/has-string",
+    "args": [
+      "-c",
+      "has(\"a\")"
+    ],
+    "stdin": "null"
+  },
+  {
+    "tag": "null/has-index",
+    "args": [
+      "-c",
+      "has(0)"
+    ],
+    "stdin": "null"
+  },
+  {
+    "tag": "null/add-error",
+    "args": [
+      "-c",
+      "add"
+    ],
+    "stdin": "null"
+  },
+  {
+    "tag": "null/add-empty-array-control",
+    "args": [
+      "-c",
+      "add"
+    ],
+    "stdin": "[]"
+  },
+  {
+    "tag": "optional/parent-index-error",
+    "args": [
+      "-c",
+      ".a[]?"
+    ],
+    "stdin": "5"
+  },
+  {
+    "tag": "optional/default-after-parent-error",
+    "args": [
+      "-c",
+      ".a[]? // 9"
+    ],
+    "stdin": "5"
+  },
+  {
+    "tag": "optional/child-iteration-control",
+    "args": [
+      "-c",
+      ".a[]?"
+    ],
+    "stdin": "{\"a\":5}"
+  },
+  {
+    "tag": "update/repeated-path-delete",
+    "args": [
+      "-c",
+      "(.[0], .[0]) |= empty"
+    ],
+    "stdin": "[1,2,3]"
+  },
+  {
+    "tag": "update/distinct-path-delete-control",
+    "args": [
+      "-c",
+      "(.[0], .[1]) |= empty"
+    ],
+    "stdin": "[1,2,3]"
+  },
+  {
+    "tag": "parse/no-emit-invalid-number",
+    "args": [
+      "-c",
+      "."
+    ],
+    "stdin": "1+2"
+  },
+  {
+    "tag": "parse/no-emit-invalid-bool",
+    "args": [
+      "-c",
+      "."
+    ],
+    "stdin": "1 truex"
+  },
+  {
+    "tag": "parse/unpaired-high-surrogate",
+    "args": [
+      "-c",
+      "."
+    ],
+    "stdin": "\"\\ud800\""
+  },
+  {
+    "tag": "parse/paired-surrogates-control",
+    "args": [
+      "-c",
+      "."
+    ],
+    "stdin": "\"\\ud83d\\ude00\""
+  },
+  {
+    "tag": "entries/uppercase-value",
+    "args": [
+      "-c",
+      "from_entries"
+    ],
+    "stdin": "[{\"key\":\"x\",\"Value\":13}]"
+  },
+  {
+    "tag": "entries/lowercase-value-control",
+    "args": [
+      "-c",
+      "from_entries"
+    ],
+    "stdin": "[{\"key\":\"x\",\"value\":13}]"
+  },
+  {
+    "tag": "files/missing-second-retains-first",
+    "args": [
+      "-c",
+      ".",
+      "first.json",
+      "second.json"
+    ],
+    "stdin": "",
+    "files": {
+      "first.json": "1\n2\n"
+    }
+  },
+  {
+    "tag": "files/missing-first-keeps-reading",
+    "args": [
+      "-c",
+      ".",
+      "first.json",
+      "second.json"
+    ],
+    "stdin": "",
+    "files": {
+      "second.json": "3\n"
+    }
+  },
+  {
+    "tag": "files/slurp-readable-input-despite-missing",
+    "args": [
+      "-s",
+      "-c",
+      ".",
+      "first.json",
+      "second.json"
+    ],
+    "stdin": "",
+    "files": {
+      "first.json": "1\n2\n"
+    }
+  },
+  {
+    "tag": "files/two-input-files-control",
+    "args": [
+      "-c",
+      ".",
+      "first.json",
+      "second.json"
+    ],
+    "stdin": "",
+    "files": {
+      "first.json": "1\n2\n",
+      "second.json": "3\n"
+    }
+  }
+]

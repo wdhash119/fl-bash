@@ -87,7 +87,7 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
 ==============================================================================
-Used by: const-oid 0.10.3, cpufeatures 0.3.1
+Used by: cpufeatures 0.3.1
 ------------------------------------------------------------------------------
 Copyright (c) 2020-2026 The RustCrypto Project Developers
 

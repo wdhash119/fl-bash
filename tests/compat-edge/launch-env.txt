@@ -1,0 +1,43 @@
+# Shell entry points and ordinary argument / environment propagation.
+### launch-env/cli-command-arg-boundary -c 'printf "zero=<%s>;argc=%s\n" "$0" "$#"; printf "<%s>\n" "$@"' logical '' 'has space' '--'
+:
+### launch-env/cli-file-arg-boundary -- case.sh '' 'has space' '--'
+printf 'zero=<%s>;argc=%s\n' "$0" "$#"; printf '<%s>\n' "$@"
+### launch-env/cli-stdin-arg-boundary -s -- '' 'has space' '--' {stdin}
+printf 'argc=%s\n' "$#"; printf '<%s>\n' "$@"
+### launch-env/cli-stdin-read-data-on-next-line -s {stdin}
+read -r word; printf 'read=%s:<%s>\n' "$?" "$word"
+plain
+printf 'continue\n'
+### launch-env/prefix-export-persistence
+K=outer; K=inner export K; printf 'outer=<%s>\n' "$K"; /usr/bin/printenv K
+### launch-env/prefix-readonly-persistence
+K=outer; K=inner readonly K; printf 'outer=<%s>\n' "$K"; (K=again); printf 'assign=%s\n' "$?"; /usr/bin/printenv K
+### launch-env/prefix-declare-export-persistence
+K=outer; K=inner declare -x K; printf 'outer=<%s>\n' "$K"; /usr/bin/printenv K
+### launch-env/prefix-external-is-temporary
+K=outer; K=inner /usr/bin/printenv K; printf 'outer=<%s>\n' "$K"
+### launch-env/prefix-chain-external
+K=outer; K=inner M=$K /usr/bin/printenv M; printf 'outer=<%s>\n' "$K"
+### launch-env/prefix-chain-function
+K=outer; f() { printf 'inside=<%s><%s>\n' "$K" "$M"; }; K=inner M=$K f; printf 'outer=<%s>\n' "$K"
+### launch-env/exec-name-option
+exec -a nickname /usr/bin/printf 'ok\n'
+### launch-env/exec-clear-env-option
+export K=shape; exec -c /usr/bin/printenv K
+### launch-env/exec-end-of-options
+exec -- /usr/bin/printf 'ok\n'
+### launch-env/exec-retains-env-control
+export K=shape; exec /usr/bin/printenv K
+### launch-env/prefix-local-declaration
+K=outer; f() { K=inner local K; printf 'local=<%s>\n' "$K"; }; f; printf 'outer=<%s>\n' "$K"
+### launch-env/nounset-stdin-status -u -s {stdin}
+unset A; printf '<%s>\n' "$A"
+### launch-env/nounset-errexit-stdin-status -eu -s {stdin}
+unset A; printf '<%s>\n' "$A"
+### launch-env/nounset-errexit-command-status -eu -c 'unset A; printf "<%s>\n" "$A"' logical
+:
+### launch-env/nounset-command-status-control -u -c 'unset A; printf "<%s>\n" "$A"' logical
+:
+### launch-env/nounset-file-status-control -u case.sh
+unset A; printf '<%s>\n' "$A"

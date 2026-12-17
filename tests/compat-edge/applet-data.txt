@@ -1,0 +1,29 @@
+# GNU command differences and nearby controls. Use printf's format to seed exact bytes.
+### applet-wc/invalid-utf8-character-count
+printf 'x\377\n' | wc -m
+### applet-wc/valid-utf8-character-count
+printf 'xé\n' | wc -m
+### applet-wc/wide-character-display-width
+printf 'é中\n' | wc -L
+### applet-wc/control-byte-display-width
+printf 'a\0b\n' | wc -L
+### applet-wc/carriage-return-display-width
+printf 'xy\rabc\n' | wc -L
+### applet-wc/tab-display-width
+printf 'x\tq\n' | wc -L
+### applet-od/skip-past-end
+printf x >in; od -An -j2 -tx1 in
+### applet-od/skip-exactly-to-end
+printf x >in; od -An -j1 -tx1 in
+### applet-comm/unsorted-default
+: >f; printf 'b\na\n' >g; comm -12 f g
+### applet-comm/unsorted-check-order
+: >f; printf 'b\na\n' >g; comm --check-order -12 f g
+### applet-comm/unsorted-nocheck-order
+: >f; printf 'b\na\n' >g; comm --nocheck-order -12 f g
+### applet-cmp/skip-option
+printf abc >f; printf abc >g; cmp -s -i 1 f g
+### applet-cmp/equal-prefix-length
+printf abc >f; printf abd >g; cmp -s -n 2 f g
+### applet-cut/gnu-9-7-character-option
+printf 'é中\n' | cut -c 1

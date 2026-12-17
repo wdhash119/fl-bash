@@ -1,0 +1,162 @@
+{
+  "baseline_version": "1.0.5",
+  "baseline_commit": "4dd351091886994d4a1f40c7d54029bfbc984bd7",
+  "baseline_binary_sha256": "1c960fe08ef0d73b690feba18beded6b2fa7413e94c0829d7a771bdcd09cc85b",
+  "baseline_dist_bytes": 1805312,
+  "baseline_stable_bytes": 2267136,
+  "candidate_version": "1.0.6",
+  "candidate_commit": "dbc4fa28d0ecd61943d80632c95ce7bc6d2003ff",
+  "candidate_dist_sha256": "dcd36207e32f0fda1b701c24dee946d5d071a976794266f4540526ec1fdd8051",
+  "candidate_dist_bytes": 1804288,
+  "candidate_dist_delta_bytes": -1024,
+  "candidate_stable_sha256": "5b1fdddded159d8ae3e43b6ec8446b84302435874b6c25c4686a6dc628ab0e89",
+  "candidate_stable_bytes": 2258432,
+  "candidate_stable_delta_bytes": -8704,
+  "method": "serial interleaved paired A/B on Windows x64 (Dist BUILD_STD=1 vs official v1.0.5 Dist)",
+  "suites": {
+    "long": {
+      "arith_loop": {
+        "n": 24,
+        "v105_median_ms": 61.545,
+        "main_median_ms": 59.584,
+        "delta_pct": -3.19,
+        "paired_pct": -2.19
+      },
+      "echo_printf": {
+        "n": 24,
+        "v105_median_ms": 83.128,
+        "main_median_ms": 82.873,
+        "delta_pct": -0.31,
+        "paired_pct": 0.42
+      },
+      "string_ops": {
+        "n": 24,
+        "v105_median_ms": 82.662,
+        "main_median_ms": 82.48,
+        "delta_pct": -0.22,
+        "paired_pct": -1.32
+      },
+      "func_calls": {
+        "n": 24,
+        "v105_median_ms": 102.45,
+        "main_median_ms": 101.567,
+        "delta_pct": -0.86,
+        "paired_pct": 0.41
+      },
+      "redirect": {
+        "n": 24,
+        "v105_median_ms": 78.585,
+        "main_median_ms": 78.409,
+        "delta_pct": -0.22,
+        "paired_pct": 0.67
+      },
+      "read_lines": {
+        "n": 24,
+        "v105_median_ms": 133.62,
+        "main_median_ms": 136.941,
+        "delta_pct": 2.49,
+        "paired_pct": 4.03
+      }
+    },
+    "compare": {
+      "startup": {
+        "n": 60,
+        "v105_median_ms": 12.804,
+        "main_median_ms": 12.928,
+        "delta_pct": 0.97,
+        "paired_pct": 2.51
+      },
+      "arith_loop": {
+        "n": 20,
+        "v105_median_ms": 21.729,
+        "main_median_ms": 20.998,
+        "delta_pct": -3.36,
+        "paired_pct": -2.62
+      },
+      "pipeline": {
+        "n": 20,
+        "v105_median_ms": 15.958,
+        "main_median_ms": 16.198,
+        "delta_pct": 1.5,
+        "paired_pct": 2.48
+      },
+      "echo_printf": {
+        "n": 20,
+        "v105_median_ms": 25.418,
+        "main_median_ms": 26.92,
+        "delta_pct": 5.91,
+        "paired_pct": 3.89
+      },
+      "extern_100": {
+        "n": 6,
+        "v105_median_ms": 2033.098,
+        "main_median_ms": 2032.867,
+        "delta_pct": -0.01,
+        "paired_pct": 0.36
+      },
+      "string_ops": {
+        "n": 20,
+        "v105_median_ms": 26.608,
+        "main_median_ms": 26.027,
+        "delta_pct": -2.18,
+        "paired_pct": -1.69
+      },
+      "func_calls": {
+        "n": 20,
+        "v105_median_ms": 29.286,
+        "main_median_ms": 29.643,
+        "delta_pct": 1.22,
+        "paired_pct": -1.79
+      },
+      "coreutil_200": {
+        "n": 20,
+        "v105_median_ms": 14.415,
+        "main_median_ms": 14.941,
+        "delta_pct": 3.65,
+        "paired_pct": -2.86
+      },
+      "agent_mix": {
+        "n": 20,
+        "v105_median_ms": 40.958,
+        "main_median_ms": 41.119,
+        "delta_pct": 0.39,
+        "paired_pct": 2.31
+      },
+      "redirect": {
+        "n": 16,
+        "v105_median_ms": 25.627,
+        "main_median_ms": 24.058,
+        "delta_pct": -6.12,
+        "paired_pct": -5.96
+      },
+      "read_lines": {
+        "n": 16,
+        "v105_median_ms": 33.239,
+        "main_median_ms": 34.373,
+        "delta_pct": 3.41,
+        "paired_pct": 3.75
+      },
+      "read_chars": {
+        "n": 16,
+        "v105_median_ms": 15.13,
+        "main_median_ms": 13.956,
+        "delta_pct": -7.76,
+        "paired_pct": -4.5
+      },
+      "standby": {
+        "n": 50,
+        "v105_median_ms": 2.029,
+        "main_median_ms": 2.014,
+        "delta_pct": -0.72,
+        "paired_pct": 1.97
+      },
+      "standby_mix": {
+        "n": 20,
+        "v105_median_ms": 28.705,
+        "main_median_ms": 28.18,
+        "delta_pct": -1.83,
+        "paired_pct": -0.21
+      }
+    }
+  }
+}

@@ -1,0 +1,33 @@
+# AWK/SED black-box fixtures; select GNU gawk on the reference only.
+### par-awk/longest-regular-expression-alternative
+printf 'aa\n' | awk '{print match($0,/a|aa/),RSTART,RLENGTH}'
+### par-awk/longest-alternative-control
+printf 'aa\n' | awk '{print match($0,/aa|a/),RSTART,RLENGTH}'
+### par-awk/split-separator-capture
+printf 'a::b\n' | awk '{n=split($0,a,":",sep); printf "%d:<%s>:<%s>\n",n,a[3],sep[1]}'
+### par-awk/match-capture-metadata
+printf 'ab\n' | awk '{match($0,/(a)(b)/,m); printf "<%s>:<%s>:<%s>\n",m[2],m[2,"start"],m[2,"length"]}'
+### par-awk/fpat-field-selection
+printf 'a::b\n' | awk 'BEGIN {FPAT="[[:alpha:]]+"} {print NF,$1,$2}'
+### par-awk/fieldwidths-field-selection
+printf 'abc\n' | awk 'BEGIN {FIELDWIDTHS="1 2"} {print NF,$1,$2}'
+### par-awk/ordinary-fs-control
+printf 'a:b\n' | awk -F: '{print NF,$1,$2}'
+### par-sed/longest-regular-expression-alternative
+printf 'aa\n' | sed -E 's/(a|aa)/<\1>/g'
+### par-sed/longest-alternative-control
+printf 'aa\n' | sed -E 's/(aa|a)/<\1>/g'
+### par-sed/utf8-posix-alpha
+printf 'é中 a\n' | sed -E 's/[[:alpha:]]/X/g'
+### par-sed/utf8-alpha-ascii-control
+printf 'ab a\n' | sed -E 's/[[:alpha:]]/X/g'
+### par-sed/null-mode-delete-keeps-internal-newline
+printf 'a\nb\n' | sed -nz 'p;D'
+### par-sed/null-mode-hold-append-separator
+printf 'a\000b\n' | sed -nz 'h;n;G;p'
+### par-sed/null-mode-hold-exchange-terminator
+printf 'a\000b\n' | sed -nz 'h;n;x;p'
+### par-sed/null-mode-list-newline-escape
+printf 'a\nb\000' | sed -nz l
+### par-sed/null-mode-simple-control
+printf 'a\000b\000' | sed -nz p

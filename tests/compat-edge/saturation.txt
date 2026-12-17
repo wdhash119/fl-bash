@@ -1,0 +1,29 @@
+# Narrow reproductions and controls from differential boundary sweeps.
+### sweep-slice/offset-past-end-negative-length
+v=abc; printf '<%s>\n' "${v: 4:-1}"; printf 'continued\n'
+### sweep-slice/negative-length-in-bounds
+v=abc; printf '<%s>\n' "${v: 1:-1}"; printf 'continued\n'
+### sweep-printf/hex-float-lower
+printf '%a\n' 1
+### sweep-printf/hex-float-upper
+printf '%A\n' 1
+### sweep-printf/octal-b-without-leading-zero
+printf '%b' '\101\377'
+### sweep-printf/octal-b-with-leading-zero
+printf '%b' '\0101\0377'
+### sweep-words/brace-range-through-backslash
+printf '<%s>\n' {Z..a}
+### sweep-words/brace-range-no-backslash
+printf '<%s>\n' {a..e..2}
+### sweep-test/empty-file-operand
+for op in -a -e -d -s; do test "$op" ''; printf '%s:%s\n' "$op" "$?"; done
+### sweep-test/empty-file-operand-double-bracket
+[[ -e '' ]]; printf 'empty=%s\n' "$?"; [[ -e . ]]; printf 'dot=%s\n' "$?"
+### sweep-tools/grep-binary-inversion
+printf 'a\000bb' | grep -v 'a'; printf 'rc=%s\n' "$?"
+### sweep-tools/grep-binary-inversion-text-mode
+printf 'a\000bb' | grep -a -v 'a'; printf 'rc=%s\n' "$?"
+### sweep-tools/sed-G-at-unterminated-eof
+printf a | sed G
+### sweep-tools/sed-G-at-terminated-eof
+printf 'a\n' | sed G

@@ -1,0 +1,371 @@
+{
+  "version": "1.0.6",
+  "commit": "dbc4fa28d0ecd61943d80632c95ce7bc6d2003ff",
+  "binary_sha256": "dcd36207e32f0fda1b701c24dee946d5d071a976794266f4540526ec1fdd8051",
+  "suite": "flash-sh winsuite",
+  "mode": "out",
+  "summary": {
+    "total": 785,
+    "passed": 772,
+    "knownDiff": 0,
+    "failed": 13,
+    "passRate": 98.3
+  },
+  "categories": {
+    "agent": {
+      "total": 38,
+      "passed": 37,
+      "known": 0,
+      "failed": [
+        "agent/heredoc-script-run"
+      ]
+    },
+    "arith": {
+      "total": 62,
+      "passed": 62,
+      "known": 0,
+      "failed": []
+    },
+    "array": {
+      "total": 26,
+      "passed": 26,
+      "known": 0,
+      "failed": []
+    },
+    "assoc": {
+      "total": 20,
+      "passed": 20,
+      "known": 0,
+      "failed": []
+    },
+    "awk": {
+      "total": 52,
+      "passed": 52,
+      "known": 0,
+      "failed": []
+    },
+    "bigout": {
+      "total": 12,
+      "passed": 12,
+      "known": 0,
+      "failed": []
+    },
+    "case": {
+      "total": 13,
+      "passed": 13,
+      "known": 0,
+      "failed": []
+    },
+    "cond": {
+      "total": 27,
+      "passed": 25,
+      "known": 0,
+      "failed": [
+        "cond/files",
+        "cond/r-w-x"
+      ]
+    },
+    "coreutils": {
+      "total": 35,
+      "passed": 31,
+      "known": 0,
+      "failed": [
+        "coreutils/nl-fold-rev",
+        "coreutils/realpath-ln",
+        "coreutils/sha-md5",
+        "coreutils/stat-size"
+      ]
+    },
+    "crlf": {
+      "total": 12,
+      "passed": 10,
+      "known": 0,
+      "failed": [
+        "crlf/cmdsub-keeps-cr",
+        "crlf/read-keeps-cr"
+      ]
+    },
+    "eval-source": {
+      "total": 15,
+      "passed": 15,
+      "known": 0,
+      "failed": []
+    },
+    "exitcode": {
+      "total": 26,
+      "passed": 26,
+      "known": 0,
+      "failed": []
+    },
+    "find": {
+      "total": 20,
+      "passed": 20,
+      "known": 0,
+      "failed": []
+    },
+    "function": {
+      "total": 22,
+      "passed": 21,
+      "known": 0,
+      "failed": [
+        "function/recursion-depth"
+      ]
+    },
+    "glob": {
+      "total": 25,
+      "passed": 25,
+      "known": 0,
+      "failed": []
+    },
+    "grep": {
+      "total": 35,
+      "passed": 35,
+      "known": 0,
+      "failed": []
+    },
+    "heredoc": {
+      "total": 18,
+      "passed": 18,
+      "known": 0,
+      "failed": []
+    },
+    "ifs": {
+      "total": 18,
+      "passed": 18,
+      "known": 0,
+      "failed": []
+    },
+    "jobs": {
+      "total": 17,
+      "passed": 17,
+      "known": 0,
+      "failed": []
+    },
+    "param": {
+      "total": 45,
+      "passed": 45,
+      "known": 0,
+      "failed": []
+    },
+    "pathext": {
+      "total": 9,
+      "passed": 9,
+      "known": 0,
+      "failed": []
+    },
+    "pipefail": {
+      "total": 13,
+      "passed": 13,
+      "known": 0,
+      "failed": []
+    },
+    "printf": {
+      "total": 35,
+      "passed": 35,
+      "known": 0,
+      "failed": []
+    },
+    "quoting": {
+      "total": 25,
+      "passed": 25,
+      "known": 0,
+      "failed": []
+    },
+    "read": {
+      "total": 27,
+      "passed": 25,
+      "known": 0,
+      "failed": [
+        "read/read-crlf-linux",
+        "read/t-timeout"
+      ]
+    },
+    "scope": {
+      "total": 22,
+      "passed": 21,
+      "known": 0,
+      "failed": [
+        "scope/coproc-basic"
+      ]
+    },
+    "sed": {
+      "total": 33,
+      "passed": 33,
+      "known": 0,
+      "failed": []
+    },
+    "trap-errexit": {
+      "total": 27,
+      "passed": 27,
+      "known": 0,
+      "failed": []
+    },
+    "utf8": {
+      "total": 24,
+      "passed": 24,
+      "known": 0,
+      "failed": []
+    },
+    "winpath": {
+      "total": 18,
+      "passed": 18,
+      "known": 0,
+      "failed": []
+    },
+    "xargs": {
+      "total": 14,
+      "passed": 14,
+      "known": 0,
+      "failed": []
+    }
+  },
+  "failed_ids": [
+    "agent/heredoc-script-run",
+    "cond/files",
+    "cond/r-w-x",
+    "coreutils/nl-fold-rev",
+    "coreutils/realpath-ln",
+    "coreutils/sha-md5",
+    "coreutils/stat-size",
+    "crlf/cmdsub-keeps-cr",
+    "crlf/read-keeps-cr",
+    "function/recursion-depth",
+    "read/read-crlf-linux",
+    "read/t-timeout",
+    "scope/coproc-basic"
+  ],
+  "failures": [
+    {
+      "id": "agent/heredoc-script-run",
+      "category": "agent",
+      "exit": "0",
+      "got": "127",
+      "ms": 81,
+      "diff": "--- 预期 (.out, bash 5.2)\r\n+++ flash-sh\r\n@@ 第 1 行起 @@\r\n-running with 2 args\r\n退出码：预期 0，实际 127\r\n",
+      "stderr": "<USERPROFILE>\\AppData\\Local\\Temp\\fsh-ws-<TMP>\\18\\case.sh: line 8: chmod: command not found\n",
+      "refdiff": []
+    },
+    {
+      "id": "cond/files",
+      "category": "cond",
+      "exit": "0",
+      "got": "0",
+      "ms": 67,
+      "diff": "--- 预期 (.out, bash 5.2)\r\n+++ flash-sh\r\n@@ 第 3 行起 @@\r\n f\r\n d\r\n-L\r\n",
+      "stderr": "ln: failed to create link 'l': 客户端没有所需的特权。\n",
+      "refdiff": []
+    },
+    {
+      "id": "cond/r-w-x",
+      "category": "cond",
+      "exit": "0",
+      "got": "1",
+      "ms": 103,
+      "diff": "--- 预期 (.out, bash 5.2)\r\n+++ flash-sh\r\n@@ 第 4 行起 @@\r\n w\r\n nx\r\n-x\r\n退出码：预期 0，实际 1\r\n",
+      "stderr": "<USERPROFILE>\\AppData\\Local\\Temp\\fsh-ws-<TMP>\\237\\case.sh: line 4: chmod: command not found\n<USERPROFILE>\\AppData\\Local\\Temp\\fsh-ws-<TMP>\\237\\case.sh: line 4: chmod: command not found\n",
+      "refdiff": []
+    },
+    {
+      "id": "coreutils/nl-fold-rev",
+      "category": "coreutils",
+      "exit": "0",
+      "got": "127",
+      "ms": 70,
+      "diff": "--- 预期 (.out, bash 5.2)\r\n+++ flash-sh\r\n@@ 第 6 行起 @@\r\n efgh\r\n ij\r\n-cba\r\n退出码：预期 0，实际 127\r\n",
+      "stderr": "<USERPROFILE>\\AppData\\Local\\Temp\\fsh-ws-<TMP>\\272\\case.sh: line 4: rev: command not found\n",
+      "refdiff": []
+    },
+    {
+      "id": "coreutils/realpath-ln",
+      "category": "coreutils",
+      "exit": "0",
+      "got": "0",
+      "ms": 145,
+      "diff": "--- 预期 (.out, bash 5.2)\r\n+++ flash-sh\r\n@@ 第 1 行起 @@\r\n-link\r\n-r/s/f\r\n",
+      "stderr": "ln: failed to create link 'lnk': 客户端没有所需的特权。\n<USERPROFILE>\\AppData\\Local\\Temp\\fsh-ws-<TMP>\\275\\case.sh: line 4: readlink: command not found\ncat: lnk: No such file or directory\n",
+      "refdiff": []
+    },
+    {
+      "id": "coreutils/sha-md5",
+      "category": "coreutils",
+      "exit": "0",
+      "got": "127",
+      "ms": 98,
+      "diff": "--- 预期 (.out, bash 5.2)\r\n+++ flash-sh\r\n@@ 第 3 行起 @@\r\n 900150983cd24fb0d6963f7d28e17f72  -\r\n ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad  -\r\n-a9993e364706816aba3e25717850c26c9cd0d89d  -\r\n退出码：预期 0，实际 127\r\n",
+      "stderr": "<USERPROFILE>\\AppData\\Local\\Temp\\fsh-ws-<TMP>\\277\\case.sh: line 4: sha1sum: command not found\n",
+      "refdiff": []
+    },
+    {
+      "id": "coreutils/stat-size",
+      "category": "coreutils",
+      "exit": "0",
+      "got": "0",
+      "ms": 47,
+      "diff": "--- 预期 (.out, bash 5.2)\r\n+++ flash-sh\r\n@@ 第 2 行起 @@\r\n 5\r\n-5\r\n",
+      "stderr": "<USERPROFILE>\\AppData\\Local\\Temp\\fsh-ws-<TMP>\\281\\case.sh: line 4: stat: command not found\n",
+      "refdiff": []
+    },
+    {
+      "id": "crlf/cmdsub-keeps-cr",
+      "category": "crlf",
+      "exit": "0",
+      "got": "0",
+      "ms": 46,
+      "diff": "--- 预期 (.out, bash 5.2)\r\n+++ flash-sh\r\n@@ 第 1 行起 @@\r\n-3\r\n+2\r\n",
+      "stderr": "",
+      "refdiff": [
+        "gitbash: MSYS 把 //c 改写成 /c 再交给 cmd，与 flash-sh 一致；若 Git Bash 设置了 MSYS_NO_PATHCONV=1 会不同"
+      ]
+    },
+    {
+      "id": "crlf/read-keeps-cr",
+      "category": "crlf",
+      "exit": "0",
+      "got": "0",
+      "ms": 59,
+      "diff": "--- 预期 (.out, bash 5.2)\r\n+++ flash-sh\r\n@@ 第 1 行起 @@\r\n-2\r\n+1\r\n",
+      "stderr": "",
+      "refdiff": []
+    },
+    {
+      "id": "function/recursion-depth",
+      "category": "function",
+      "exit": "0",
+      "got": "1",
+      "ms": 66,
+      "diff": "--- 预期 (.out, bash 5.2)\r\n+++ flash-sh\r\n@@ 第 1 行起 @@\r\n-bottom\r\n退出码：预期 0，实际 1\r\n",
+      "stderr": "<USERPROFILE>\\AppData\\Local\\Temp\\fsh-ws-<TMP>\\375\\case.sh: line 4: d: maximum function nesting level exceeded (200)\n",
+      "refdiff": []
+    },
+    {
+      "id": "read/read-crlf-linux",
+      "category": "read",
+      "exit": "0",
+      "got": "0",
+      "ms": 95,
+      "diff": "--- 预期 (.out, bash 5.2)\r\n+++ flash-sh\r\n@@ 第 1 行起 @@\r\n-0000000   a   b  \\r\r\n+0000000   a   b\r\n",
+      "stderr": "",
+      "refdiff": []
+    },
+    {
+      "id": "read/t-timeout",
+      "category": "read",
+      "exit": "0",
+      "got": "0",
+      "ms": 2078,
+      "diff": "--- 预期 (.out, bash 5.2)\r\n+++ flash-sh\r\n@@ 第 1 行起 @@\r\n-rc=142\r\n+rc=1\r\n",
+      "stderr": "",
+      "refdiff": []
+    },
+    {
+      "id": "scope/coproc-basic",
+      "category": "scope",
+      "exit": "0",
+      "got": "2",
+      "ms": 84,
+      "diff": "--- 预期 (.out, bash 5.2)\r\n+++ flash-sh\r\n@@ 第 1 行起 @@\r\n-got:hi\r\n退出码：预期 0，实际 2\r\n",
+      "stderr": "<USERPROFILE>\\AppData\\Local\\Temp\\fsh-ws-<TMP>\\652\\case.sh: line 4: syntax error near unexpected token `};'\n",
+      "refdiff": []
+    }
+  ]
+}

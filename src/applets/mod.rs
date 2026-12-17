@@ -25,24 +25,7 @@ pub mod text_ops;
 pub mod xargs;
 pub mod zip_ops;
 
-const BUILTIN_APPLETS: &[&str] = &[
-    // Text & stream utilities (self-written, in-process capable)
-    "cat", "head", "tail", "wc", "sort", "uniq", "cut", "tr", "seq", "tee", "tac", "paste",
-    "comm", "nl", "fold", "base64", "join", "split", "od", "expr", "yes", "shuf", "basename",
-    "dirname", "sed", "rev", "column", "strings", "hexdump", "xxd", "dos2unix", "unix2dos",
-    // Filesystem utilities (self-written, in-process capable)
-    "mkdir", "rm", "rmdir", "cp", "mv", "touch", "ls", "ln", "realpath", "mktemp", "du",
-    "stat", "readlink", "chmod", "chown", "chgrp", "install", "tree",
-    // System & time utilities (self-written)
-    "env", "date", "sleep", "printenv", "uname", "whoami",
-    // Core specialized applets
-    "awk", "gawk", "diff", "cygpath", "grep", "egrep", "fgrep", "find", "xargs",
-    "md5sum", "sha256sum", "timeout", "jq", "nproc", "cmp", "file", "bc",
-    // Machine, process and network reporting
-    "hostname", "uptime", "free", "df", "ps", "pgrep", "pkill", "lsof", "netstat", "nc",
-    // Archives, conversions and patches
-    "patch", "gzip", "gunzip", "zcat", "zip", "unzip", "iconv",
-];
+const BUILTIN_APPLETS: &str = "awk base64 basename bc cat chgrp chmod chown cmp column comm cp cut cygpath date df diff dirname dos2unix du egrep env expr fgrep file find fold free gawk grep gunzip gzip head hexdump hostname iconv install join jq ln ls lsof md5sum mkdir mktemp mv nc netstat nl nproc od paste patch pgrep pkill printenv ps readlink realpath rev rm rmdir sed seq sha256sum shuf sleep sort split stat strings tac tail tee timeout touch tr tree uname uniq unix2dos unzip uptime wc whoami xargs xxd yes zcat zip";
 
 /// An applet that needs nothing but the argv, the working directory and the output handles.
 pub(crate) type StatelessFn = fn(&[String], &crate::shell::Io, &std::path::Path) -> i32;
@@ -101,98 +84,151 @@ pub fn path_first(name: &str) -> bool {
 }
 
 pub fn has(name: &str) -> bool {
-    stateless(name).is_some() || BUILTIN_APPLETS.contains(&name)
+    stateless(name).is_some() || matches!(
+        name,
+        "awk" | "base64" | "basename" | "cat" | "cmp" | "comm" | "cp" | "cut" | "cygpath" | "date"
+            | "diff" | "dirname" | "du" | "egrep" | "env" | "expr" | "fgrep" | "find" | "fold"
+            | "gawk" | "grep" | "head" | "join" | "jq" | "ln" | "ls" | "md5sum" | "mkdir"
+            | "mktemp" | "mv" | "nl" | "nproc" | "od" | "paste" | "printenv" | "realpath" | "rm"
+            | "rmdir" | "sed" | "seq" | "sha256sum" | "shuf" | "sleep" | "sort" | "split" | "tac"
+            | "tail" | "tee" | "timeout" | "touch" | "tr" | "uname" | "uniq" | "wc" | "whoami"
+            | "xargs" | "yes"
+    )
 }
 
-pub fn names() -> Vec<&'static str> {
-    let mut v: Vec<&str> = BUILTIN_APPLETS.to_vec();
-    // a stateless applet is just as dispatchable, so it belongs in the list
-    for (name, _) in STATELESS_APPLETS {
-        if !v.contains(name) {
-            v.push(name);
+/// Non-generic in-place O(n log n) heapsort: `op(i, j, false)` returns `a[i] < a[j]`,
+/// and `op(i, j, true)` swaps `i` and `j`. Lets cold metadata sorts share one ~250 B body
+/// instead of ~3 KB of monomorphized `slice::sort_unstable` per element type.
+pub fn compact_sort(n: usize, op: &mut dyn FnMut(usize, usize, bool) -> bool) {
+    if n < 2 { return; }
+    fn sift(mut i: usize, end: usize, op: &mut dyn FnMut(usize, usize, bool) -> bool) {
+        loop {
+            let mut c = (i << 1) + 1;
+            if c >= end { break; }
+            if c + 1 < end && op(c, c + 1, false) { c += 1; }
+            if op(i, c, false) { op(i, c, true); i = c; } else { break; }
         }
     }
-    v.sort();
-    v.dedup();
-    v
+    for start in (0..n / 2).rev() { sift(start, n, op); }
+    for end in (1..n).rev() { op(0, end, true); sift(0, end, op); }
+}
+
+#[inline]
+pub fn sort_cold<T>(s: &mut [T], mut cmp: impl FnMut(&T, &T) -> std::cmp::Ordering) {
+    compact_sort(s.len(), &mut |i, j, sw| {
+        if sw { s.swap(i, j); false } else { cmp(&s[i], &s[j]) == std::cmp::Ordering::Less }
+    });
+}
+
+pub fn sort_strs(s: &mut [String]) {
+    sort_cold(s, String::cmp);
+}
+
+pub fn sort_dir_entries(s: &mut [std::fs::DirEntry]) {
+    sort_cold(s, cmp_dir_entry);
+}
+
+pub fn names() -> &'static str {
+    BUILTIN_APPLETS
+}
+
+pub fn cmp_dir_entry(a: &std::fs::DirEntry, b: &std::fs::DirEntry) -> std::cmp::Ordering {
+    a.file_name().cmp(&b.file_name())
+}
+
+#[cold]
+#[inline(never)]
+pub fn err_invalid_opt(io: &crate::shell::Io, cmd: &str, c: char) {
+    io.errf(format_args!("{}: invalid option -- '{}'\n", cmd, c));
+}
+
+#[cold]
+#[inline(never)]
+pub fn err_invalid_opt_str(io: &crate::shell::Io, cmd: &str, opt: &str) {
+    io.errf(format_args!("{}: invalid option '{}'\n", cmd, opt));
+}
+
+#[cold]
+#[inline(never)]
+pub fn err_unrec_opt(io: &crate::shell::Io, cmd: &str, opt: &str) {
+    io.errf(format_args!("{}: unrecognized option '{}'\n", cmd, opt));
+}
+
+#[cold]
+#[inline(never)]
+pub fn err_opt_arg(io: &crate::shell::Io, cmd: &str, opt: &str) {
+    io.errf(format_args!("{}: option '{}' requires an argument\n", cmd, opt));
+}
+
+#[cold]
+#[inline(never)]
+pub fn err_io(io: &crate::shell::Io, cmd: &str, path: &str, e: &std::io::Error) {
+    io.errf(format_args!("{}: {}: {}\n", cmd, path, crate::shell::io_err_text(e)));
+}
+
+#[cold]
+#[inline(never)]
+pub fn err_msg(io: &crate::shell::Io, cmd: &str, msg: &str) {
+    io.errf(format_args!("{}: {}\n", cmd, msg));
+}
+
+#[cold]
+#[inline(never)]
+pub fn err_extra(io: &crate::shell::Io, cmd: &str, arg: &str) {
+    io.errf(format_args!("{}: extra operand '{}'\n", cmd, arg));
+}
+
+#[cold]
+#[inline(never)]
+pub fn err_path_msg(io: &crate::shell::Io, cmd: &str, path: &str, msg: &str) {
+    io.errf(format_args!("{}: {}: {}\n", cmd, path, msg));
+}
+
+#[cold]
+#[inline(never)]
+pub fn err_val(io: &crate::shell::Io, cmd: &str, what: &str, val: &str) {
+    io.errf(format_args!("{}: {} '{}'\n", cmd, what, val));
+}
+
+#[cold]
+#[inline(never)]
+pub fn err_arg_for(io: &crate::shell::Io, cmd: &str, val: &str, opt: &str) {
+    io.errf(format_args!("{}: invalid argument '{}' for '{}'\n", cmd, val, opt));
 }
 
 /// Entry point in the applet process. `args[0]` is the applet name.
 pub fn run(args: Vec<String>) -> i32 {
-    let name = args[0].clone();
-    let rest: Vec<String> = args[1..].to_vec();
+    let name = args[0].as_str();
     let io = crate::shell::Io::from_std();
     let cwd = std::env::current_dir().unwrap_or_default();
-    if let Some(f) = stateless(&name) {
-        return f(&rest, &io, &cwd);
+    let tz = if matches!(name, "date" | "touch") {
+        std::env::var("TZ").ok()
+    } else if name == "du" {
+        ["DU_BLOCK_SIZE", "BLOCK_SIZE", "BLOCKSIZE"].iter().find_map(|k| std::env::var(k).ok())
+    } else if matches!(name, "wc" | "sed" | "uniq" | "find" | "expr" | "cut" | "nl") && text::is_c_locale_env() {
+        Some("C".to_string())
+    } else if matches!(name, "ls" | "basename" | "dirname") && std::env::var_os("POSIXLY_CORRECT").is_some() {
+        Some("P".to_string())
+    } else {
+        None
+    };
+    if let Some(code) = crate::fast::try_run_stateless(&args, &cwd, tz.as_deref(), &io) {
+        return code;
     }
-    match name.as_str() {
-        "grep" => grep::main(rest),
-        "egrep" => grep::main(std::iter::once("-E".to_string()).chain(rest).collect()),
-        "fgrep" => grep::main(std::iter::once("-F".to_string()).chain(rest).collect()),
-        "awk" | "gawk" => awk::main(rest),
-        "sed" => sed::run(rest, &io, cwd),
-        "diff" => diff::main(rest),
-        "cygpath" => crate::path::cygpath_main(rest),
-        "find" => find::main(rest),
-        "xargs" => xargs::main(rest),
-        "jq" => jq::main(rest),
-        "nproc" => small::nproc(&rest, &io),
-        "cmp" => small::cmp(&rest, &io, &cwd),
+    let rest = &args[1..];
+    match name {
+        "awk" | "gawk" => awk::main(rest.to_vec()),
+        "find" => find::main(rest.to_vec()),
+        "xargs" => xargs::main(rest.to_vec()),
+        "jq" => jq::main(rest.to_vec()),
         "timeout" => {
             crate::proc::init_applet_tree();
             let mut sh = crate::shell::Shell::new("timeout", vec![]);
             crate::timeout::run(&mut sh, &args, &[], &io)
         }
-        "md5sum" => sums::run(sums::Algo::Md5, rest, &io, cwd),
-        "sha256sum" => sums::run(sums::Algo::Sha256, rest, &io, cwd),
-        // Text utilities
-        "cat" => text::cat(&rest, &io, &cwd),
-        "head" => text::head(&rest, &io, &cwd),
-        "tail" => text::tail(&rest, &io, &cwd),
-        "wc" => text::wc(&rest, &io, &cwd),
-        "sort" => text::sort(&rest, &io, &cwd),
-        "uniq" => text::uniq(&rest, &io, &cwd),
-        "cut" => text::cut(&rest, &io, &cwd),
-        "tr" => text::tr(&rest, &io),
-        "tee" => text::tee(&rest, &io, &cwd),
-        "tac" => text::tac(&rest, &io, &cwd),
-        "paste" => text::paste(&rest, &io, &cwd),
-        "comm" => text::comm(&rest, &io, &cwd),
-        "nl" => text::nl(&rest, &io, &cwd),
-        "fold" => text::fold(&rest, &io, &cwd),
-        "join" => text::join(&rest, &io, &cwd),
-        "split" => text::split(&rest, &io, &cwd),
-        "shuf" => text::shuf(&rest, &io, &cwd),
-        "base64" => text::base64(&rest, &io, &cwd),
-        "od" => text::od(&rest, &io, &cwd),
-        "seq" => text::seq(&rest, &io),
-        "expr" => text::expr(&rest, &io),
-        "basename" => text::basename(&rest, &io),
-        "dirname" => text::dirname(&rest, &io),
-        "yes" => text::yes(&rest, &io),
-        // Filesystem utilities
-        "mkdir" => fs_ops::mkdir(&rest, &io, &cwd),
-        "rm" => fs_ops::rm(&rest, &io, &cwd),
-        "rmdir" => fs_ops::rmdir(&rest, &io, &cwd),
-        "cp" => fs_ops::cp(&rest, &io, &cwd),
-        "mv" => fs_ops::mv(&rest, &io, &cwd),
-        "touch" => fs_ops::touch(&rest, &io, &cwd),
-        "ls" => fs_ops::ls(&rest, &io, &cwd),
-        "ln" => fs_ops::ln(&rest, &io, &cwd),
-        "realpath" => fs_ops::realpath(&rest, &io, &cwd),
-        "mktemp" => fs_ops::mktemp(&rest, &io, &cwd),
-        "du" => fs_ops::du(&rest, &io, &cwd),
-        // System & time utilities
-        "date" => {
-            let tz = std::env::var("TZ").ok();
-            sys_ops::date(&rest, &io, &cwd, tz.as_deref())
-        }
-        "sleep" => sys_ops::sleep_cmd(&rest, &io),
-        "env" => sys_ops::env_main(&rest, &io),
-        "printenv" => sys_ops::printenv_main(&rest, &io),
-        "uname" => sys_ops::uname(&rest, &io),
-        "whoami" => sys_ops::whoami(&rest, &io),
+        "sleep" => sys_ops::sleep_cmd(rest, &io),
+        "env" => sys_ops::env_main(rest, &io),
+        "printenv" => sys_ops::printenv_main(rest, &io),
         _ => {
             eprintln!("flash-sh: {}: no such applet", name);
             127

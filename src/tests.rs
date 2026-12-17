@@ -26,7 +26,7 @@ fn run(src: &str) -> (String, i32) {
     sh.cwd = std::env::temp_dir();
     let code = match sh.run_source(src, &io) {
         Ok(s) => s,
-        Err(Flow::Exit(s)) | Err(Flow::Return(s)) => s,
+        Err(Flow::Exit(s)) | Err(Flow::Return(s)) | Err(Flow::CmdAbort(s)) | Err(Flow::IntArith(s)) => s,
         Err(_) => 0,
     };
     sh.status = code;
@@ -226,8 +226,9 @@ fn bugfix_regressions() {
     assert_eq!(out("(trap 'echo BYE:$?' EXIT; exit 5)"), "BYE:5\n");
     assert_eq!(out("x=$(trap 'echo CS:$?' EXIT; exit 7); echo \"$x\""), "CS:7\n");
 
-    // FUNCNAME[0] and FUNCNAME[@]
-    assert_eq!(out("f() { echo \"${FUNCNAME[0]}:${FUNCNAME[1]}:${#FUNCNAME[@]}\"; }; f"), "f:main:2\n");
+    // FUNCNAME[0] and FUNCNAME[@] (matches Bash -c: no "main" frame; nested functions stack properly)
+    assert_eq!(out("f() { echo \"${FUNCNAME[0]}:${FUNCNAME[1]}:${#FUNCNAME[@]}\"; }; f"), "f::1\n");
+    assert_eq!(out("f() { g; }; g() { echo \"${FUNCNAME[0]}:${FUNCNAME[1]}:${#FUNCNAME[@]}\"; }; f"), "g:f:2\n");
 
     // SHLVL is set and numeric >= 1
     let (shlvl_out, rc) = run("echo $SHLVL");
@@ -290,7 +291,7 @@ fn bugfix_regressions() {
         ("[[:word:]]+", "!a_1!", "a_1\n"),
     ] {
         assert_eq!(
-            out(&format!("printf '{}' | grep -Eo '{}'", input, pat)),
+            out(&format!("printf -- '{}' | grep -Eo '{}'", input, pat)),
             expect,
             "POSIX class failed: {}",
             pat
@@ -335,7 +336,7 @@ fn run_with_err(src: &str, cwd: &std::path::Path) -> (Vec<u8>, String, i32) {
     sh.cwd = cwd.to_path_buf();
     let code = match sh.run_source(src, &io) {
         Ok(s) => s,
-        Err(Flow::Exit(s)) | Err(Flow::Return(s)) => s,
+        Err(Flow::Exit(s)) | Err(Flow::Return(s)) | Err(Flow::CmdAbort(s)) | Err(Flow::IntArith(s)) => s,
         Err(_) => 0,
     };
     sh.status = code;
@@ -1005,9 +1006,26 @@ fn upstream_and_downstream_compat_regressions() {
     // FB-08: umask & ulimit (including subshell isolation)
     assert_eq!(out("umask 077; umask; umask -S; umask -p"), "0077\nu=rwx,g=,o=\numask 0077\n");
     assert_eq!(out("umask 022; ( umask 077; umask ); umask"), "0077\n0022\n");
-    assert_eq!(out("ulimit -n"), "unlimited\n");
-    let (_, _, rc) = run_with_err("ulimit -n 1024", &td);
-    assert_ne!(rc, 0);
+    #[cfg(unix)]
+    {
+        let u = out("ulimit -n");
+        let ut = u.trim();
+        assert!(
+            ut == "unlimited" || ut.parse::<u64>().is_ok(),
+            "unexpected ulimit -n output: {:?}",
+            u
+        );
+        let (_, _, rc) = run_with_err("ulimit -z", &td);
+        assert_eq!(rc, 2);
+        let (_, _, rc) = run_with_err("ulimit -n bad", &td);
+        assert_ne!(rc, 0);
+    }
+    #[cfg(not(unix))]
+    {
+        assert_eq!(out("ulimit -n"), "unlimited\n");
+        let (_, _, rc) = run_with_err("ulimit -n 1024", &td);
+        assert_ne!(rc, 0);
+    }
 
     // FB-11: export -f stays silent on success and errors on missing function
     let (o, _, rc) = run_with_err("myfn() { echo hi; }; export -f myfn", &td);
@@ -1080,10 +1098,11 @@ fn upstream_and_downstream_compat_regressions() {
         io.fds[0] = Some(std::sync::Arc::new(devnull));
         io.fds[1] = Some(std::sync::Arc::new(out_f));
         io.fds[2] = Some(std::sync::Arc::new(err_f));
-        let rc = crate::applets::find::run_inproc(
+        let rc = crate::applets::find::run_inproc_with_locale(
             vec!["fdir".into(), "-name".into(), "keep.txt".into(), "-ok".into(), "echo".into(), "RAN".into(), "{}".into(), ";".into()],
             &io,
             td.clone(),
+            false,
         );
         drop(io);
         assert_eq!(rc, 0);
@@ -1167,7 +1186,10 @@ fn upstream_and_downstream_compat_regressions() {
     let (_, _, rc) = run_with_err("ln -i new.txt old.txt < /dev/null", &td);
     assert_eq!(rc, 1, "ln -i declined must exit 1 per GNU coreutils 9.7");
     let (_, _, rc) = run_with_err("touch -h old.txt", &td);
+    assert_eq!(rc, 0);
+    let (_, _, rc) = run_with_err("touch -h no_such_touch_h.txt", &td);
     assert_ne!(rc, 0);
+    assert!(!td.join("no_such_touch_h.txt").exists());
     let (o, _, rc) = run_with_err("mkdir -pv mpv/a/b", &td);
     assert_eq!(rc, 0);
     assert_eq!(

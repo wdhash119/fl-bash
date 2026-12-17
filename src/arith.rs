@@ -514,6 +514,49 @@ pub fn is_unbound(e: &str) -> bool {
     e.ends_with(": unbound variable")
 }
 
+#[derive(Clone)]
+pub struct Compiled(std::rc::Rc<E>);
+
+pub fn compile(src: &str) -> Result<Option<Compiled>, String> {
+    if let Some(e) = PARSE_CACHE.with(|c| c.borrow().get(src).cloned()) {
+        return Ok(Some(Compiled(e)));
+    }
+    let (toks, offs) = lex(src);
+    if toks.is_empty() {
+        return Ok(None);
+    }
+    let mut p = P { t: toks, offs, i: 0, depth: 0 };
+    let parsed = (|| {
+        p.check_bad()?;
+        let e = p.comma()?;
+        if p.i < p.t.len() {
+            return p.err("syntax error in expression");
+        }
+        Ok(e)
+    })();
+    let e = match parsed {
+        Ok(e) => std::rc::Rc::new(e),
+        Err(x) => return Err(fmt_err(&src[..x.end.unwrap_or(src.len()).min(src.len())], x.msg, x.at)),
+    };
+    PARSE_CACHE.with(|c| {
+        let mut c = c.borrow_mut();
+        if c.len() >= 512 {
+            c.clear();
+        }
+        c.insert(src.to_string(), e.clone());
+    });
+    Ok(Some(Compiled(e)))
+}
+
+#[inline]
+pub fn eval_compiled(e: &Compiled, src: &str, env: &mut dyn ArithEnv) -> Result<i64, String> {
+    match ev(&e.0, env, 0) {
+        Ok(v) => Ok(v),
+        Err(EvE::At(m, at)) => Err(fmt_err(src, m, at as usize)),
+        Err(EvE::Plain(s)) => Err(s),
+    }
+}
+
 pub fn eval(src: &str, env: &mut dyn ArithEnv) -> Result<i64, String> {
     eval_depth(src, env, 0)
 }
@@ -522,40 +565,10 @@ fn eval_depth(src: &str, env: &mut dyn ArithEnv, depth: usize) -> Result<i64, St
     if depth > 1024 {
         return Err(fmt_err(src, "expression recursion level exceeded", 0));
     }
-    // Parsed expressions are cached per thread: loops evaluate the same text (`i+1`, `x+i`)
-    // thousands of times, and lexing + parsing costs more than evaluating.
-    let cached = PARSE_CACHE.with(|c| c.borrow().get(src).cloned());
-    let e = match cached {
-        Some(e) => e,
-        None => {
-            let (toks, offs) = lex(src);
-            if toks.is_empty() {
-                return Ok(0);
-            }
-            let mut p = P { t: toks, offs, i: 0, depth: 0 };
-            let parsed = (|| {
-                p.check_bad()?;
-                let e = p.comma()?;
-                if p.i < p.t.len() {
-                    return p.err("syntax error in expression");
-                }
-                Ok(e)
-            })();
-            let e = match parsed {
-                Ok(e) => std::rc::Rc::new(e),
-                Err(x) => return Err(fmt_err(&src[..x.end.unwrap_or(src.len()).min(src.len())], x.msg, x.at)),
-            };
-            PARSE_CACHE.with(|c| {
-                let mut c = c.borrow_mut();
-                if c.len() >= 512 {
-                    c.clear();
-                }
-                c.insert(src.to_string(), e.clone());
-            });
-            e
-        }
+    let Some(e) = compile(src)? else {
+        return Ok(0);
     };
-    match ev(&e, env, depth) {
+    match ev(&e.0, env, depth) {
         Ok(v) => Ok(v),
         Err(EvE::At(m, at)) => Err(fmt_err(src, m, at as usize)),
         Err(EvE::Plain(s)) => Err(s),
@@ -563,19 +576,28 @@ fn eval_depth(src: &str, env: &mut dyn ArithEnv, depth: usize) -> Result<i64, St
 }
 
 thread_local! {
-    static PARSE_CACHE: std::cell::RefCell<std::collections::HashMap<String, std::rc::Rc<E>>> =
-        std::cell::RefCell::new(std::collections::HashMap::new());
+    static PARSE_CACHE: std::cell::RefCell<crate::shell::HashMap<String, std::rc::Rc<E>>> =
+        std::cell::RefCell::new(crate::shell::HashMap::default());
 }
 
 /// A plain decimal integer as arithmetic would read it: optional `-`, digits, no leading zero
 /// (that would be octal), no blanks. Anything else returns None (use the full evaluator).
+#[inline]
 pub fn plain_int(s: &str) -> Option<i64> {
     let b = s.as_bytes();
-    let d = if b.first() == Some(&b'-') { &b[1..] } else { b };
-    if d.is_empty() || d.len() > 18 || (d.len() > 1 && d[0] == b'0') || !d.iter().all(|c| c.is_ascii_digit()) {
+    let (neg, d) = if b.first() == Some(&b'-') { (true, &b[1..]) } else { (false, b) };
+    if d.is_empty() || d.len() > 18 || (d.len() > 1 && d[0] == b'0') {
         return None;
     }
-    s.parse().ok()
+    let mut acc: i64 = 0;
+    for &c in d {
+        let dig = c.wrapping_sub(b'0');
+        if dig > 9 {
+            return None;
+        }
+        acc = acc * 10 + dig as i64;
+    }
+    Some(if neg { -acc } else { acc })
 }
 
 fn read_var(name: &str, idx: Option<i64>, env: &mut dyn ArithEnv, depth: usize) -> Result<i64, EvE> {
@@ -600,17 +622,20 @@ fn ev(e: &E, env: &mut dyn ArithEnv, d: usize) -> Result<i64, EvE> {
             if env.read_only() {
                 return Err(EvE::At(RO_MSG, 0));
             }
-            let k = key_text(x, env, d)?;
-            let r = ev(rhs, env, d)?;
-            let v = if *op == "=" {
+            if *op == "=" {
+                let r = ev(rhs, env, d)?;
+                let k = key_text(x, env, d)?;
+                env.set_key(name, &k, r)?;
                 r
             } else {
+                let k = key_text(x, env, d)?;
                 let cur = env.get_key(name, &k)?;
                 let cur = val_of(cur, name, env, d)?;
-                binop(&op[..op.len() - 1], cur, r).map_err(|m| EvE::At(m, *at))?
-            };
-            env.set_key(name, &k, v)?;
-            v
+                let r = ev(rhs, env, d)?;
+                let v = binop(&op[..op.len() - 1], cur, r).map_err(|m| EvE::At(m, *at))?;
+                env.set_key(name, &k, v)?;
+                v
+            }
         }
         E::IncDec(pre, inc, name, Some(x)) if env.is_assoc(name) => {
             if env.read_only() {
@@ -660,19 +685,25 @@ fn ev(e: &E, env: &mut dyn ArithEnv, d: usize) -> Result<i64, EvE> {
             if env.read_only() {
                 return Err(EvE::At(RO_MSG, 0));
             }
-            let i = match idx {
-                Some(x) => Some(ev(x, env, d)?),
-                None => None,
-            };
-            let r = ev(rhs, env, d)?;
-            let v = if *op == "=" {
+            if *op == "=" {
+                let r = ev(rhs, env, d)?;
+                let i = match idx {
+                    Some(x) => Some(ev(x, env, d)?),
+                    None => None,
+                };
+                env.set_var(name, i, r)?;
                 r
             } else {
+                let i = match idx {
+                    Some(x) => Some(ev(x, env, d)?),
+                    None => None,
+                };
                 let cur = read_var(name, i, env, d)?;
-                binop(&op[..op.len() - 1], cur, r).map_err(|m| EvE::At(m, *at))?
-            };
-            env.set_var(name, i, v)?;
-            v
+                let r = ev(rhs, env, d)?;
+                let v = binop(&op[..op.len() - 1], cur, r).map_err(|m| EvE::At(m, *at))?;
+                env.set_var(name, i, v)?;
+                v
+            }
         }
         E::IncDec(pre, inc, name, idx) => {
             if env.read_only() {

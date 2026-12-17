@@ -66,6 +66,74 @@ impl J {
     }
 }
 
+fn dec_parts(s: &str) -> Option<(bool, String, i64)> {
+    let (neg, t) = match s.strip_prefix('-') {
+        Some(r) => (true, r),
+        None => (false, s.strip_prefix('+').unwrap_or(s)),
+    };
+    let (mant, exp) = match t.find(['e', 'E']) {
+        Some(p) => (&t[..p], t[p + 1..].parse::<i64>().ok()?),
+        None => (t, 0),
+    };
+    let (ip, fp) = match mant.find('.') {
+        Some(p) => (&mant[..p], &mant[p + 1..]),
+        None => (mant, ""),
+    };
+    let mut all = String::with_capacity(ip.len() + fp.len());
+    all.push_str(ip);
+    all.push_str(fp);
+    let trimmed_lead = all.trim_start_matches('0');
+    if trimmed_lead.is_empty() {
+        return Some((false, String::new(), 0));
+    }
+    let e = exp.checked_sub(fp.len() as i64)?;
+    let adj = e.checked_add(trimmed_lead.len() as i64 - 1)?;
+    let sig = trimmed_lead.trim_end_matches('0').to_string();
+    Some((neg, sig, adj))
+}
+
+#[cold]
+#[inline(never)]
+fn cmp_num_dec(x: f64, lx: Option<&str>, y: f64, ly: Option<&str>) -> Option<std::cmp::Ordering> {
+    use std::cmp::Ordering::*;
+    if x.is_nan() || y.is_nan() {
+        return None;
+    }
+    let sx = lx.map(|s| s.to_string()).or_else(|| x.is_finite().then(|| format!("{:e}", x)))?;
+    let sy = ly.map(|s| s.to_string()).or_else(|| y.is_finite().then(|| format!("{:e}", y)))?;
+    let (na, sa, ea) = dec_parts(&sx)?;
+    let (nb, sb, eb) = dec_parts(&sy)?;
+    if sa.is_empty() && sb.is_empty() {
+        return Some(Equal);
+    }
+    if sa.is_empty() {
+        return Some(if nb { Greater } else { Less });
+    }
+    if sb.is_empty() {
+        return Some(if na { Less } else { Greater });
+    }
+    if na != nb {
+        return Some(if na { Less } else { Greater });
+    }
+    let mag = ea.cmp(&eb).then_with(|| sa.as_bytes().cmp(sb.as_bytes()));
+    Some(if na { mag.reverse() } else { mag })
+}
+
+fn cmp_num(x: f64, lx: Option<&str>, y: f64, ly: Option<&str>) -> std::cmp::Ordering {
+    if x < y {
+        return std::cmp::Ordering::Less;
+    }
+    if x > y {
+        return std::cmp::Ordering::Greater;
+    }
+    if lx != ly && (lx.is_some() || ly.is_some()) {
+        if let Some(ord) = cmp_num_dec(x, lx, y, ly) {
+            return ord;
+        }
+    }
+    x.partial_cmp(&y).unwrap_or(std::cmp::Ordering::Equal)
+}
+
 /// jq's total order: null < false < true < numbers < strings < arrays < objects.
 fn cmp(a: &J, b: &J) -> std::cmp::Ordering {
     use std::cmp::Ordering::*;
@@ -74,7 +142,7 @@ fn cmp(a: &J, b: &J) -> std::cmp::Ordering {
         return ra.cmp(&rb);
     }
     match (a, b) {
-        (J::Num(x, _), J::Num(y, _)) => x.partial_cmp(y).unwrap_or(Equal),
+        (J::Num(x, lx), J::Num(y, ly)) => cmp_num(*x, lx.as_deref(), *y, ly.as_deref()),
         (J::Str(x), J::Str(y)) => x.as_bytes().cmp(y.as_bytes()),
         (J::Arr(x), J::Arr(y)) => {
             for (p, q) in x.iter().zip(y.iter()) {
@@ -107,7 +175,7 @@ fn cmp(a: &J, b: &J) -> std::cmp::Ordering {
 
 fn sorted_keys(o: &[(Rc<str>, J)]) -> Vec<Rc<str>> {
     let mut v: Vec<Rc<str>> = o.iter().map(|(k, _)| k.clone()).collect();
-    v.sort_by(|a, b| a.as_bytes().cmp(b.as_bytes()));
+    crate::applets::sort_cold(&mut v, |a, b| a.cmp(b));
     v
 }
 
@@ -218,20 +286,26 @@ impl<'a> Parser<'a> {
                 }
             }
             b'"' => Ok(J::Str(self.string()?)),
-            b't' if self.s[self.i..].starts_with(b"true") => {
+            b't' if self.s[self.i..].starts_with(b"true") && self.is_token_end(self.i + 4) => {
                 self.i += 4;
                 Ok(J::Bool(true))
             }
-            b'f' if self.s[self.i..].starts_with(b"false") => {
+            b'f' if self.s[self.i..].starts_with(b"false") && self.is_token_end(self.i + 5) => {
                 self.i += 5;
                 Ok(J::Bool(false))
             }
-            b'n' if self.s[self.i..].starts_with(b"null") => {
+            b'n' if self.s[self.i..].starts_with(b"null") && self.is_token_end(self.i + 4) => {
                 self.i += 4;
                 Ok(J::Null)
             }
             b'-' | b'0'..=b'9' => self.number(),
             _ => self.err("Invalid literal"),
+        }
+    }
+    fn is_token_end(&self, pos: usize) -> bool {
+        match self.s.get(pos) {
+            None => true,
+            Some(&b) => matches!(b, b' ' | b'\t' | b'\n' | b'\r' | b',' | b']' | b'}' | b':' | b'"' | b'[' | b'{'),
         }
     }
     fn number(&mut self) -> Result<J, String> {
@@ -271,13 +345,12 @@ impl<'a> Parser<'a> {
                 return self.err("Invalid numeric literal");
             }
         }
-        if i < s.len() && (s[i].is_ascii_alphanumeric() || s[i] == b'.') {
+        if !self.is_token_end(i) {
             return self.err("Invalid numeric literal");
         }
         self.i = i;
         let text = std::str::from_utf8(&s[st..i]).unwrap();
         let v: f64 = text.parse().unwrap_or(f64::NAN);
-        let v = if v.is_infinite() { f64::MAX.copysign(v) } else { v };
         Ok(J::Num(v, Some(canonical_literal(text).into())))
     }
     fn hex4(&mut self) -> Result<u32, String> {
@@ -309,15 +382,18 @@ impl<'a> Parser<'a> {
                         b't' => out.push(b'\t'),
                         b'u' => {
                             let mut cp = self.hex4()?;
-                            if (0xD800..0xDC00).contains(&cp) && self.s.get(self.i..self.i + 2) == Some(b"\\u") {
-                                let save = self.i;
+                            if (0xD800..0xDC00).contains(&cp) {
+                                if self.s.get(self.i..self.i + 2) != Some(b"\\u") {
+                                    return self.err("Invalid \\uXXXX\\uXXXX surrogate pair escape");
+                                }
                                 self.i += 2;
                                 let lo = self.hex4()?;
-                                if (0xDC00..0xE000).contains(&lo) {
-                                    cp = 0x10000 + ((cp - 0xD800) << 10) + (lo - 0xDC00);
-                                } else {
-                                    self.i = save;
+                                if !(0xDC00..0xE000).contains(&lo) {
+                                    return self.err("Invalid \\uXXXX\\uXXXX surrogate pair escape");
                                 }
+                                cp = 0x10000 + ((cp - 0xD800) << 10) + (lo - 0xDC00);
+                            } else if (0xDC00..0xE000).contains(&cp) {
+                                return self.err("Invalid \\uXXXX\\uXXXX surrogate pair escape");
                             }
                             let ch = char::from_u32(cp).unwrap_or('\u{FFFD}');
                             let mut b = [0u8; 4];
@@ -418,7 +494,8 @@ fn fmt_num(x: f64) -> String {
         out.push('e');
         let ex = decpt - 1;
         out.push(if ex < 0 { '-' } else { '+' });
-        out.push_str(&format!("{:02}", ex.unsigned_abs()));
+        use std::fmt::Write as _;
+        let _ = write!(out, "{:02}", ex.unsigned_abs());
     } else if decpt <= 0 {
         out.push_str("0.");
         for _ in 0..(-decpt) {
@@ -451,7 +528,7 @@ fn put_str(out: &mut String, s: &str) {
             '\r' => out.push_str("\\r"),
             '\u{8}' => out.push_str("\\b"),
             '\u{c}' => out.push_str("\\f"),
-            c if (c as u32) < 0x20 || c as u32 == 0x7f => out.push_str(&format!("\\u{:04x}", c as u32)),
+            c if (c as u32) < 0x20 || c as u32 == 0x7f => { use std::fmt::Write as _; let _ = write!(out, "\\u{:04x}", c as u32); }
             c => out.push(c),
         }
     }
@@ -525,9 +602,9 @@ fn newline(out: &mut String, indent: Option<usize>, level: usize) {
 #[derive(Debug, Clone)]
 enum F {
     Identity,
-    /// `.a`, `."a"`, `.["a"]`, `.[n]`: (target, key expression)
-    Index(Box<F>, Box<F>),
-    Iterate(Box<F>),
+    /// `.a`, `."a"`, `.["a"]`, `.[n]`: (target, key expression, optional `?`)
+    Index(Box<F>, Box<F>, bool),
+    Iterate(Box<F>, bool),
     Try(Box<F>),
     Lit(J),
     Var(String),
@@ -572,8 +649,20 @@ impl std::fmt::Display for Tok {
     }
 }
 
+#[cold]
+#[inline(never)]
+fn unsupported_err(what: &str) -> String {
+    format!("unsupported: {}", what)
+}
+
+#[cold]
+#[inline(never)]
+fn unsupported_tok(what: &str) -> String {
+    format!("unsupported: `{}`", what)
+}
+
 fn unsupported<T>(what: &str) -> Result<T, String> {
-    Err(format!("unsupported: {}", what))
+    Err(unsupported_err(what))
 }
 
 fn lex(src: &str) -> Result<Vec<Tok>, String> {
@@ -708,7 +797,7 @@ fn lex(src: &str) -> Result<Vec<Tok>, String> {
         match OPS.iter().find(|o| rest.starts_with(**o)) {
             Some(o) => {
                 if matches!(*o, ";" | "@" | "?//") {
-                    return unsupported(&format!("`{}`", o));
+                    return Err(unsupported_tok(o));
                 }
                 out.push(Tok::Op(o));
                 i += o.chars().count();
@@ -750,7 +839,7 @@ impl P {
         loop {
             if self.is_ident("def") || self.is_ident("reduce") || self.is_ident("foreach") || self.is_ident("if") || self.is_ident("try") || self.is_ident("label") || self.is_ident("import") || self.is_ident("include") {
                 if let Some(Tok::Ident(x)) = self.peek() {
-                    return unsupported(&format!("`{}`", x));
+                    return Err(unsupported_tok(x));
                 }
             }
             let l = self.comma()?;
@@ -886,37 +975,51 @@ impl P {
     }
     fn postfix(&mut self) -> Result<F, String> {
         let mut e = self.term()?;
+        // `?` immediately after a postfix step (`.a?`, `.[0]?`, `[]?`) suppresses only that step's
+        // indexing/iteration error, never errors from an earlier target (e.g. `.a[]?` on `5` fails on `.a`).
+        let mut step_opt = matches!(e, F::Index(_, _, false));
         loop {
             match self.peek() {
                 Some(Tok::Field(name)) => {
                     let k = F::Lit(J::Str(name.as_str().into()));
                     self.i += 1;
-                    e = F::Index(Box::new(e), Box::new(k));
+                    e = F::Index(Box::new(e), Box::new(k), false);
+                    step_opt = true;
                 }
                 Some(Tok::Dot) if matches!(self.t.get(self.i + 1), Some(Tok::Str(_)) | Some(Tok::Op("["))) => {
                     self.i += 1;
                     if let Some(Tok::Str(s)) = self.peek().cloned() {
                         self.i += 1;
-                        e = F::Index(Box::new(e), Box::new(F::Lit(J::Str(s.into()))));
+                        e = F::Index(Box::new(e), Box::new(F::Lit(J::Str(s.into()))), false);
+                        step_opt = true;
                     }
                 }
                 Some(Tok::Op("[")) => {
                     self.i += 1;
                     if self.is_op("]") {
                         self.i += 1;
-                        e = F::Iterate(Box::new(e));
+                        e = F::Iterate(Box::new(e), false);
                     } else {
                         let k = self.pipe()?;
                         if self.is_op(":") {
                             return unsupported("slices `[a:b]`");
                         }
                         self.expect("]")?;
-                        e = F::Index(Box::new(e), Box::new(k));
+                        e = F::Index(Box::new(e), Box::new(k), false);
                     }
+                    step_opt = true;
                 }
                 Some(Tok::Op("?")) => {
                     self.i += 1;
-                    e = F::Try(Box::new(e));
+                    if step_opt {
+                        match &mut e {
+                            F::Index(_, _, opt) | F::Iterate(_, opt) => *opt = true,
+                            _ => e = F::Try(Box::new(e)),
+                        }
+                    } else {
+                        e = F::Try(Box::new(e));
+                    }
+                    step_opt = false;
                 }
                 _ => break,
             }
@@ -940,13 +1043,13 @@ impl P {
                 // `.` followed directly by a string: `."a"`
                 if let Some(Tok::Str(s)) = self.peek().cloned() {
                     self.i += 1;
-                    F::Index(Box::new(F::Identity), Box::new(F::Lit(J::Str(s.into()))))
+                    F::Index(Box::new(F::Identity), Box::new(F::Lit(J::Str(s.into()))), false)
                 } else {
                     F::Identity
                 }
             }
-            Tok::Field(name) => F::Index(Box::new(F::Identity), Box::new(F::Lit(J::Str(name.into())))),
-            Tok::Num(v, _) => F::Lit(J::num(v)),
+            Tok::Field(name) => F::Index(Box::new(F::Identity), Box::new(F::Lit(J::Str(name.into()))), false),
+            Tok::Num(v, raw) => F::Lit(J::Num(v, Some(canonical_literal(&raw).into()))),
             Tok::Str(s) => F::Lit(J::Str(s.into())),
             Tok::Var(v) => F::Var(v),
             Tok::Op("(") => {
@@ -1002,7 +1105,7 @@ impl P {
                             self.objval()?
                         } else if short {
                             // `{a}` = `{a: .a}`
-                            F::Index(Box::new(F::Identity), Box::new(k.clone()))
+                            F::Index(Box::new(F::Identity), Box::new(k.clone()), false)
                         } else {
                             return Err("syntax error: expected `:`".into());
                         };
@@ -1023,7 +1126,7 @@ impl P {
                 "null" => F::Lit(J::Null),
                 "keys" | "keys_unsorted" | "length" | "not" | "empty" | "type" | "add" | "to_entries" | "from_entries" => {
                     if self.is_op("(") {
-                        return unsupported(&format!("`{}` with arguments", name));
+                        return Err(format!("unsupported: `{}` with arguments", name));
                     }
                     F::Call(o_static(&name), vec![])
                 }
@@ -1036,7 +1139,7 @@ impl P {
                     self.expect(")")?;
                     F::Call(o_static(&name), vec![a])
                 }
-                other => return unsupported(&format!("`{}`", other)),
+                other => return Err(unsupported_tok(other)),
             },
             Tok::Op(o) => return Err(format!("syntax error: unexpected `{}`", o)),
         })
@@ -1101,9 +1204,6 @@ fn index(v: &J, k: &J) -> Result<J, String> {
                 Ok(a[i as usize].clone())
             }
         }
-        (J::Obj(_), _) => Err(format!("Cannot index object with {}", k.kind())),
-        (J::Arr(_), J::Str(s)) => Err(format!("Cannot index array with string \"{}\"", s)),
-        (J::Arr(_), _) => Err(format!("Cannot index array with {}", k.kind())),
         (_, J::Str(s)) => Err(format!("Cannot index {} with string \"{}\"", v.kind(), s)),
         _ => Err(format!("Cannot index {} with {}", v.kind(), k.kind())),
     }
@@ -1117,7 +1217,12 @@ fn arith(o: &str, a: &J, b: &J) -> Result<J, String> {
         "+" => match (a, b) {
             (J::Null, x) | (x, J::Null) => Ok(x.clone()),
             (J::Num(x, _), J::Num(y, _)) => Ok(J::num(x + y)),
-            (J::Str(x), J::Str(y)) => Ok(J::Str(format!("{}{}", x, y).into())),
+            (J::Str(x), J::Str(y)) => {
+                let mut s = String::with_capacity(x.len() + y.len());
+                s.push_str(x);
+                s.push_str(y);
+                Ok(J::Str(s.into()))
+            }
             (J::Arr(x), J::Arr(y)) => Ok(J::Arr(Rc::new(x.iter().chain(y.iter()).cloned().collect()))),
             (J::Obj(x), J::Obj(y)) => {
                 let mut m: Vec<(Rc<str>, J)> = (**x).clone();
@@ -1158,7 +1263,7 @@ fn arith(o: &str, a: &J, b: &J) -> Result<J, String> {
         "/" => match (a, b) {
             (J::Num(x, _), J::Num(y, _)) => {
                 if *y == 0.0 {
-                    return Err(format!("{} ({}) and {} ({}) cannot be divided because the divisor is zero", a.kind(), short(a), b.kind(), short(b)));
+                    return bad("divided because the divisor is zero");
                 }
                 Ok(J::num(x / y))
             }
@@ -1174,11 +1279,20 @@ fn arith(o: &str, a: &J, b: &J) -> Result<J, String> {
         },
         _ => match (a, b) {
             (J::Num(x, _), J::Num(y, _)) => {
-                let (xi, yi) = (*x as i64, *y as i64);
-                if yi == 0 {
-                    return Err(format!("{} ({}) and {} ({}) cannot be divided because the divisor is zero", a.kind(), short(a), b.kind(), short(b)));
+                if x.is_nan() || y.is_nan() {
+                    return Ok(J::num(f64::NAN));
                 }
-                Ok(J::num((xi.wrapping_abs() % yi.wrapping_abs()) as f64 * if xi < 0 { -1.0 } else { 1.0 }))
+                let yi = y.trunc();
+                if yi == 0.0 {
+                    return bad("divided because the divisor is zero");
+                }
+                let xi = x.trunc();
+                let r = if xi.is_finite() && yi.is_finite() && xi.abs() < 1e38 && yi.abs() < 1e38 {
+                    ((xi as i128) % (yi as i128)) as f64
+                } else {
+                    xi % yi
+                };
+                Ok(J::num(r))
             }
             _ => bad("divided"),
         },
@@ -1275,7 +1389,10 @@ fn from_entries(v: &J) -> Result<J, JE> {
             J::Str(s) => s.clone(),
             other => return Err(format!("Cannot use {} ({}) as object key", other.kind(), short(other)).into()),
         };
-        let val = field(&x, "value")?;
+        let val = match &x {
+            J::Obj(_) => x.get("value").or_else(|| x.get("Value")).cloned().unwrap_or(J::Null),
+            _ => field(&x, "value")?,
+        };
         if let Some(slot) = m.iter_mut().find(|(k, _)| *k == ks) {
             slot.1 = val;
         } else {
@@ -1332,20 +1449,30 @@ fn eval_inner(f: &F, v: &J, env: &Env, out: &mut dyn FnMut(J) -> R) -> R {
             }
             None => Err(format!("${} is not defined", n).into()),
         },
-        F::Index(t, k) => {
+        F::Index(t, k, opt) => {
             let ks = collect(k, v, env)?;
             eval(t, v, env, &mut |tv| {
                 for kv in &ks {
-                    out(index(&tv, kv)?)?;
+                    match index(&tv, kv) {
+                        Ok(val) => out(val)?,
+                        Err(_) if *opt => {}
+                        Err(e) => return Err(e.into()),
+                    }
                 }
                 Ok(())
             })
         }
-        F::Iterate(t) => eval(t, v, env, &mut |tv| {
-            for x in iter_items(&tv)? {
-                out(x)?;
+        F::Iterate(t, opt) => eval(t, v, env, &mut |tv| {
+            match iter_items(&tv) {
+                Ok(items) => {
+                    for x in items {
+                        out(x)?;
+                    }
+                    Ok(())
+                }
+                Err(_) if *opt => Ok(()),
+                Err(e) => Err(e),
             }
-            Ok(())
         }),
         F::Try(e) => {
             let r = eval(e, v, env, &mut |x| {
@@ -1401,14 +1528,13 @@ fn eval_inner(f: &F, v: &J, env: &Env, out: &mut dyn FnMut(J) -> R) -> R {
             eval(b, v, env, &mut |r| out(J::Bool(r.truthy())))
         }),
         F::Alt(a, b) => {
-            // errors on the left are ignored, like jq's `//`
             let mut good = vec![];
-            let _ = eval(a, v, env, &mut |x| {
+            eval(a, v, env, &mut |x| {
                 if x.truthy() {
                     good.push(x);
                 }
                 Ok(())
-            });
+            })?;
             if good.is_empty() {
                 eval(b, v, env, out)
             } else {
@@ -1419,7 +1545,14 @@ fn eval_inner(f: &F, v: &J, env: &Env, out: &mut dyn FnMut(J) -> R) -> R {
             }
         }
         F::Neg(e) => eval(e, v, env, &mut |x| match x {
-            J::Num(n, _) => out(J::num(-n)),
+            J::Num(n, lit) => {
+                let nlit = lit.map(|l| {
+                    l.strip_prefix('-')
+                        .map(|r| Rc::from(r))
+                        .unwrap_or_else(|| Rc::from(format!("-{}", l)))
+                });
+                out(J::Num(-n, nlit))
+            }
             other => Err(format!("{} ({}) cannot be negated", other.kind(), short(&other)).into()),
         }),
         F::Collect(e) => {
@@ -1473,7 +1606,7 @@ fn eval_inner(f: &F, v: &J, env: &Env, out: &mut dyn FnMut(J) -> R) -> R {
                 _ => Err(format!("{} ({}) has no keys", v.kind(), short(v)).into()),
             },
             "add" => {
-                let items = if matches!(v, J::Null) { vec![] } else { iter_items(v)? };
+                let items = iter_items(v)?;
                 let mut acc = J::Null;
                 for x in &items {
                     acc = arith("+", &acc, x)?;
@@ -1482,6 +1615,7 @@ fn eval_inner(f: &F, v: &J, env: &Env, out: &mut dyn FnMut(J) -> R) -> R {
             }
             "has" => eval(&args[0], v, env, &mut |k| {
                 let b = match (v, &k) {
+                    (J::Null, J::Str(_)) | (J::Null, J::Num(..)) => false,
                     (J::Obj(_), J::Str(s)) => v.get(s).is_some(),
                     (J::Arr(a), J::Num(n, _)) => *n >= 0.0 && (*n as usize) < a.len(),
                     _ => return Err(format!("Cannot check whether {} has a {} key", v.kind(), k.kind()).into()),
@@ -1559,7 +1693,7 @@ pub fn run_with_env(args: Vec<String>, io: &Io, cwd: PathBuf, env_override: Opti
             "--slurp" => o.slurp = true,
             "--arg" | "--argjson" => {
                 if i + 1 >= args.len() {
-                    errw(&format!("jq: {} takes two parameters (e.g. {} varname value)\n", a, a));
+                    io.errf(format_args!("jq: {} takes two parameters (e.g. {} varname value)\n", a, a));
                     return 2;
                 }
                 let name = args[i].clone();
@@ -1579,7 +1713,7 @@ pub fn run_with_env(args: Vec<String>, io: &Io, cwd: PathBuf, env_override: Opti
                     }) {
                         Ok(v) => v,
                         Err(_) => {
-                            errw(&format!("jq: Invalid JSON text passed to --argjson\n"));
+                            io.err("jq: Invalid JSON text passed to --argjson\n");
                             return 2;
                         }
                     }
@@ -1599,14 +1733,14 @@ pub fn run_with_env(args: Vec<String>, io: &Io, cwd: PathBuf, env_override: Opti
                         'n' => o.null_input = true,
                         's' => o.slurp = true,
                         _ => {
-                            errw(&format!("jq: error: unsupported option -{}\n", c));
+                            io.errf(format_args!("jq: error: unsupported option -{}\n", c));
                             return 2;
                         }
                     }
                 }
             }
             _ => {
-                errw(&format!("jq: error: unsupported option {}\n", a));
+                io.errf(format_args!("jq: error: unsupported option {}\n", a));
                 return 2;
             }
         }
@@ -1619,51 +1753,19 @@ pub fn run_with_env(args: Vec<String>, io: &Io, cwd: PathBuf, env_override: Opti
         Ok(p) => p,
         Err(e) => {
             if e.starts_with("unsupported") {
-                errw(&format!("jq: error: {}\n", e));
+                io.errf(format_args!("jq: error: {}\n", e));
             } else {
-                errw(&format!("jq: error: {}\njq: 1 compile error\n", e));
+                io.errf(format_args!("jq: error: {}\njq: 1 compile error\n", e));
             }
             return 3;
         }
     };
     let env = Env { vars, env_vars: env_override.map(Rc::new) };
-
-    // read the input text(s)
-    let mut inputs: Vec<(String, Vec<u8>)> = vec![];
-    if !o.null_input {
-        if files.is_empty() {
-            let mut data = vec![];
-            if let Some(f) = io.fds[0].as_deref() {
-                let mut f = f;
-                let _ = f.read_to_end(&mut data);
-            }
-            inputs.push(("<stdin>".into(), data));
-        } else {
-            for f in &files {
-                if f == "-" {
-                    let mut data = vec![];
-                    if let Some(mut h) = io.fds[0].as_deref() {
-                        let _ = h.read_to_end(&mut data);
-                    }
-                    inputs.push(("<stdin>".into(), data));
-                    continue;
-                }
-                let p = crate::path::resolve(&cwd, f);
-                match std::fs::read(&p) {
-                    Ok(d) => inputs.push((f.clone(), d)),
-                    Err(e) => {
-                        errw(&format!("jq: error: Could not open {}: {}\n", f, crate::shell::io_err_text(&e)));
-                        return 2;
-                    }
-                }
-            }
-        }
-    }
-
     let mut out = String::new();
     // jq 1.7: the exit status is that of the last input (5 if it hit an error); with -e, an input
     // without errors leaves it to the last value printed so far (none: 4, false/null: 1).
     let mut last_err = false;
+    let mut open_err = false;
     let mut last: Option<bool> = None; // truthiness of the last output
     let mut broken = false;
     let mut run_one = |v: &J, loc: &str, out: &mut String| -> bool {
@@ -1692,7 +1794,7 @@ pub fn run_with_env(args: Vec<String>, io: &Io, cwd: PathBuf, env_override: Opti
             Err(e) if e.pass == u32::MAX => false,
             Err(e) => {
                 errw_flush(io, out);
-                errw(&format!("jq: error (at {}): {}\n", loc, e.msg));
+                io.errf(format_args!("jq: error (at {}): {}\n", loc, e.msg));
                 last_err = true;
                 true
             }
@@ -1702,9 +1804,31 @@ pub fn run_with_env(args: Vec<String>, io: &Io, cwd: PathBuf, env_override: Opti
     if o.null_input {
         broken = !run_one(&J::Null, "<unknown>", &mut out);
     } else {
+        let stdin_only = files.is_empty();
+        if stdin_only {
+            files.push("-".into());
+        }
         let mut all = vec![];
-        'files: for (name, data) in &inputs {
-            let mut p = Parser { s: data, i: 0 };
+        'files: for f in &files {
+            let (name, data) = if f == "-" {
+                let mut data = vec![];
+                if let Some(mut h) = io.fds[0].as_deref() {
+                    let _ = h.read_to_end(&mut data);
+                }
+                ("<stdin>", data)
+            } else {
+                let p = crate::path::resolve(&cwd, f);
+                match std::fs::read(&p) {
+                    Ok(d) => (f.as_str(), d),
+                    Err(e) => {
+                        errw_flush(io, &mut out);
+                        io.errf(format_args!("jq: error: Could not open file {}: {}\n", f, crate::shell::io_err_text(&e)));
+                        open_err = true;
+                        continue;
+                    }
+                }
+            };
+            let mut p = Parser { s: &data, i: 0 };
             // a UTF-8 byte order mark is skipped
             if data.starts_with(&[0xEF, 0xBB, 0xBF]) {
                 p.i = 3;
@@ -1749,6 +1873,9 @@ pub fn run_with_env(args: Vec<String>, io: &Io, cwd: PathBuf, env_override: Opti
     }
     if parse_failed || last_err {
         return 5;
+    }
+    if open_err {
+        return 2;
     }
     if o.exit_status {
         return match last {
@@ -1862,19 +1989,24 @@ fn paths(f: &F, v: &J, cur: &Path, env: &Env, out: &mut dyn FnMut(Path, J) -> R)
 fn paths_inner(f: &F, v: &J, cur: &Path, env: &Env, out: &mut dyn FnMut(Path, J) -> R) -> R {
     match f {
         F::Identity => out(cur.clone(), v.clone()),
-        F::Index(t, k) => {
+        F::Index(t, k, opt) => {
             let ks = collect(k, v, env)?;
             paths(t, v, cur, env, &mut |p, tv| {
                 for kv in &ks {
-                    let x = index(&tv, kv)?;
-                    let mut q = p.clone();
-                    q.push(kv.clone());
-                    out(q, x)?;
+                    match index(&tv, kv) {
+                        Ok(x) => {
+                            let mut q = p.clone();
+                            q.push(kv.clone());
+                            out(q, x)?;
+                        }
+                        Err(_) if *opt => {}
+                        Err(e) => return Err(e.into()),
+                    }
                 }
                 Ok(())
             })
         }
-        F::Iterate(t) => paths(t, v, cur, env, &mut |p, tv| {
+        F::Iterate(t, opt) => paths(t, v, cur, env, &mut |p, tv| {
             match &tv {
                 J::Arr(a) => {
                     for (i, x) in a.iter().enumerate() {
@@ -1890,6 +2022,7 @@ fn paths_inner(f: &F, v: &J, cur: &Path, env: &Env, out: &mut dyn FnMut(Path, J)
                         out(q, x.clone())?;
                     }
                 }
+                _ if *opt => {}
                 _ => {
                     iter_items(&tv)?;
                 }
@@ -1996,9 +2129,40 @@ fn setpath(v: &J, p: &[J], new: J) -> Result<J, JE> {
     }
 }
 
+/// Normalize negative array indices along a path against `v` so duplicate paths (e.g. `.[0]` and
+/// `.[-3]`, or repeated `.[0]`) deduplicate cleanly before reverse-order deletion.
+fn normalize_path(v: &J, p: &[J]) -> Path {
+    let mut out = Vec::with_capacity(p.len());
+    let mut cur = v;
+    for k in p {
+        match (cur, k) {
+            (J::Arr(a), J::Num(n, _)) if n.is_finite() => {
+                let nf = n.floor();
+                let idx = if nf < 0.0 { a.len() as f64 + nf } else { nf };
+                out.push(J::num(idx));
+                if idx >= 0.0 && (idx as usize) < a.len() {
+                    cur = &a[idx as usize];
+                } else {
+                    cur = &J::Null;
+                }
+            }
+            (J::Obj(_), J::Str(s)) => {
+                out.push(k.clone());
+                cur = cur.get(s).unwrap_or(&J::Null);
+            }
+            _ => {
+                out.push(k.clone());
+                cur = &J::Null;
+            }
+        }
+    }
+    out
+}
+
 /// jq's `delpaths`: longest / last paths first, so earlier indices stay valid.
-fn delpaths(v: &J, mut ps: Vec<Path>) -> Result<J, JE> {
-    ps.sort_by(|a, b| {
+fn delpaths(v: &J, ps: Vec<Path>) -> Result<J, JE> {
+    let mut ps: Vec<Path> = ps.into_iter().map(|p| normalize_path(v, &p)).collect();
+    crate::applets::sort_cold(&mut ps, |a, b| {
         for (x, y) in a.iter().zip(b.iter()) {
             let c = cmp(x, y);
             if !c.is_eq() {
@@ -2007,6 +2171,7 @@ fn delpaths(v: &J, mut ps: Vec<Path>) -> Result<J, JE> {
         }
         a.len().cmp(&b.len())
     });
+    ps.dedup_by(|a, b| a.len() == b.len() && a.iter().zip(b.iter()).all(|(x, y)| cmp(x, y).is_eq()));
     let mut cur = v.clone();
     for p in ps.iter().rev() {
         cur = delpath(&cur, p)?;

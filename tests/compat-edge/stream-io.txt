@@ -1,0 +1,21 @@
+# Compound descriptor move and applet argument handling; adjacent passing controls.
+### stream-fd/move-output-to-open-destination
+exec 3>left 4>right; { printf x >&3; } 3>&4-; printf y >&4; printf 'after=%s\n' "$?"
+### stream-fd/move-output-to-closed-destination
+exec 4>right; { printf x >&3; } 3>&4-; printf y >&4; printf 'after=%s\n' "$?"
+### stream-fd/copy-output-to-open-destination
+exec 3>left 4>right; { printf x >&3; } 3>&4; printf y >&4; printf 'after=%s\n' "$?"
+### stream-fd/move-input-to-open-destination
+printf 'a\nb\n' >left; printf 'c\nd\n' >right; exec 3<left 4<right; { IFS= read -r t <&3; printf '<%s>\n' "$t"; } 3<&4-; IFS= read -r t <&4; printf 'after=%s:<%s>\n' "$?" "$t"
+### stream-fd/move-input-to-closed-destination
+printf 'c\nd\n' >right; exec 4<right; { IFS= read -r t <&3; printf '<%s>\n' "$t"; } 3<&4-; IFS= read -r t <&4; printf 'after=%s:<%s>\n' "$?" "$t"
+### stream-fd/copy-input-to-open-destination
+printf 'a\nb\n' >left; printf 'c\nd\n' >right; exec 3<left 4<right; { IFS= read -r t <&3; printf '<%s>\n' "$t"; } 3<&4; IFS= read -r t <&4; printf 'after=%s:<%s>\n' "$?" "$t"
+### stream-tools/tr-extra-filename-operand
+printf 'abc\n' >in; tr a-z A-Z in <in; printf 'status=%s\n' "$?"
+### stream-tools/tr-delete-extra-operand
+printf 'abc\n' >in; tr -d b in <in; printf 'status=%s\n' "$?"
+### stream-tools/tr-bare-process-substitution-is-operand
+tr a-z A-Z <(printf 'abc\n'); printf 'status=%s\n' "$?"
+### stream-tools/tr-redirected-process-substitution
+tr a-z A-Z < <(printf 'abc\n'); printf 'status=%s\n' "$?"

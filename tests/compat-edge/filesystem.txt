@@ -1,0 +1,40 @@
+# Linux-only link semantics and on-disk outcomes. Run with compat-edge/run.py,
+# which creates separate temporary work trees for candidate and reference.
+### fs-cp/same-path-preserves-source
+printf 'keep\n' >f; cp f f
+### fs-cp/hardlink-alias-preserves-source
+printf 'keep\n' >f; ln f alias; cp f alias
+### fs-cp/symlink-alias-preserves-source
+printf 'keep\n' >f; ln -s f alias; cp f alias
+### fs-cp/distinct-path-control
+printf 'keep\n' >f; cp f copy
+### fs-cp/dangling-destination-link
+printf 'payload\n' >f; ln -s absent alias; cp f alias
+### fs-cp/existing-destination-link-control
+printf 'payload\n' >f; printf old >existing; ln -s existing alias; cp f alias
+### fs-cp/preserve-link-replaces-file
+printf 'keep\n' >f; ln -s f link; printf old >out; cp -P link out
+### fs-cp/preserve-link-new-file-control
+printf 'keep\n' >f; ln -s f link; cp -P link out
+### fs-cp/archive-preserves-hardlink-topology
+mkdir src; printf 'keep\n' >src/f; ln src/f src/alias; cp -a src out; /usr/bin/stat -c '%h %n' out/f out/alias
+### fs-cp/plain-recursive-copy-link-count-control
+mkdir src; printf 'keep\n' >src/f; ln src/f src/alias; cp -R src out; /usr/bin/stat -c '%h %n' out/f out/alias
+### fs-ln/force-self-preserves-directory-entry
+printf 'keep\n' >f; ln f alias; ln -f f f
+### fs-ln/no-target-directory-rejects-extra-operands
+printf first >f; printf second >g; ln -T f g out
+### fs-ln/no-dereference-directory-link
+printf first >f; printf second >g; mkdir box; ln -s box alias; ln -n f g alias
+### fs-ln/ordinary-directory-link-control
+printf first >f; printf second >g; mkdir box; ln -s box alias; ln f g alias
+### fs-mv/same-inode-status
+printf 'keep\n' >f; ln f alias; mv f alias
+### fs-mv/distinct-destination-control
+printf 'keep\n' >f; mv f out
+### fs-realpath/empty-rejected
+realpath -m '' >p; status=$?; if [[ -s p ]]; then sed 's@^.*[/]work@WORK@' p; fi; rm -f p; exit "$status"
+### fs-realpath/dangling-target-resolved
+ln -s absent alias; realpath alias >p; status=$?; if [[ -s p ]]; then sed 's@^.*[/]work@WORK@' p; fi; rm -f p; exit "$status"
+### fs-realpath/existing-target-control
+mkdir dir; ln -s dir alias; realpath alias >p; status=$?; if [[ -s p ]]; then sed 's@^.*[/]work@WORK@' p; fi; rm -f p; exit "$status"

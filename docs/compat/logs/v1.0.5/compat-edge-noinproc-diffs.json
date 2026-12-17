@@ -1,0 +1,5906 @@
+{
+  "schema": "fl-bash-compat-edge-baseline-v1",
+  "version": "1.0.5",
+  "commit": "4dd351091886994d4a1f40c7d54029bfbc984bd7",
+  "binary_sha256": "1c960fe08ef0d73b690feba18beded6b2fa7413e94c0829d7a771bdcd09cc85b",
+  "platform": "win32",
+  "bash": "GNU bash, version 5.3.15(1)-release (x86_64-pc-cygwin)",
+  "flash": "flash-sh 1.0.5 (bash-compatible subset)",
+  "suite": "all",
+  "no_inproc": true,
+  "counts": {
+    "all": {
+      "total": 688,
+      "exact": 654,
+      "stderr-text": 25,
+      "stderr-presence": 0,
+      "behavior": 9
+    },
+    "base": {
+      "total": 394,
+      "exact": 366,
+      "stderr-text": 21,
+      "stderr-presence": 0,
+      "behavior": 7
+    },
+    "extended": {
+      "total": 294,
+      "exact": 288,
+      "stderr-text": 4,
+      "stderr-presence": 0,
+      "behavior": 2
+    }
+  },
+  "by_mode": {
+    "c": {
+      "total": 688,
+      "exact": 654,
+      "stderr-text": 25,
+      "stderr-presence": 0,
+      "behavior": 9
+    }
+  },
+  "all_ids": {
+    "words/at-boundaries": {
+      "suite": "base",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "words/at-twice": {
+      "suite": "base",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "words/empty-at": {
+      "suite": "base",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "words/ifs-empty": {
+      "suite": "base",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "words/ifs-nonwhite": {
+      "suite": "base",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "words/ifs-boundaries": {
+      "suite": "base",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "words/default-quotes": {
+      "suite": "base",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "words/quote-empty": {
+      "suite": "base",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "words/pattern-quote": {
+      "suite": "base",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "words/replace-amp": {
+      "suite": "base",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "words/replace-slash": {
+      "suite": "base",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "words/replace-empty": {
+      "suite": "base",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "words/default-short-circuit": {
+      "suite": "base",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "words/assignment-chain": {
+      "suite": "base",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "words/assign-expand-once": {
+      "suite": "base",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "words/positional-slice": {
+      "suite": "base",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "words/negative-length": {
+      "suite": "base",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "words/transform": {
+      "suite": "base",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "words/case-pattern": {
+      "suite": "base",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "words/prefix-names": {
+      "suite": "base",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "words/brace-padding": {
+      "suite": "base",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "words/brace-quoted": {
+      "suite": "base",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "words/ansi": {
+      "suite": "base",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "words/nul-subst": {
+      "suite": "base",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "words/unicode": {
+      "suite": "base",
+      "class": "behavior",
+      "modes": {
+        "c": [
+          "out"
+        ]
+      }
+    },
+    "words/tilde-assignment": {
+      "suite": "base",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "arrays/sparse-slice": {
+      "suite": "base",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "arrays/append-holes": {
+      "suite": "base",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "arrays/compound-index": {
+      "suite": "base",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "arrays/subscript-side-effect": {
+      "suite": "base",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "arrays/at-substitution": {
+      "suite": "base",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "arrays/quoted-stars": {
+      "suite": "base",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "arrays/empty-nounset": {
+      "suite": "base",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "arrays/assoc-pairs": {
+      "suite": "base",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "arrays/assoc-quoted": {
+      "suite": "base",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "arrays/assoc-empty": {
+      "suite": "base",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "arrays/nameref-element": {
+      "suite": "base",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "arrays/nameref-push": {
+      "suite": "base",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "arrays/unset-ref": {
+      "suite": "base",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "arrays/declare-global": {
+      "suite": "base",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "arrays/typed": {
+      "suite": "base",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "arrays/readonly": {
+      "suite": "base",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "arith/lazy": {
+      "suite": "base",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "arith/comma": {
+      "suite": "base",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "arith/base": {
+      "suite": "base",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "arith/exponent": {
+      "suite": "base",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "arith/overflow": {
+      "suite": "base",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "arith/indirect": {
+      "suite": "base",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "arith/index": {
+      "suite": "base",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "arith/for-comma": {
+      "suite": "base",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "arith/let-rc": {
+      "suite": "base",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "arith/nounset-short": {
+      "suite": "base",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "control/and-or": {
+      "suite": "base",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "control/conditional-function": {
+      "suite": "base",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "control/negation": {
+      "suite": "base",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "control/pipeline-failure": {
+      "suite": "base",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "control/pipe-status": {
+      "suite": "base",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "control/if-pipeline-status": {
+      "suite": "base",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "control/lastpipe": {
+      "suite": "base",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "control/subst-default": {
+      "suite": "base",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "control/subst-inherit": {
+      "suite": "base",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "control/multi-assignment": {
+      "suite": "base",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "control/local-masks": {
+      "suite": "base",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "control/subshell-and": {
+      "suite": "base",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "control/group-and": {
+      "suite": "base",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "control/loop-break": {
+      "suite": "base",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "control/case-retest": {
+      "suite": "base",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "control/err-trap": {
+      "suite": "base",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "control/err-function": {
+      "suite": "base",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "control/err-subst": {
+      "suite": "base",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "control/exit-preserve": {
+      "suite": "base",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "control/exit-override": {
+      "suite": "base",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "control/exit-substitution": {
+      "suite": "base",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "control/return-trap": {
+      "suite": "base",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "control/trace-redir": {
+      "suite": "base",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "control/nounset-pipe": {
+      "suite": "base",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "control/subshell-level": {
+      "suite": "base",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "control/wait-job": {
+      "suite": "base",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "control/wait-n": {
+      "suite": "base",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "scope/temp-assign": {
+      "suite": "base",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "scope/prefix-expansion": {
+      "suite": "base",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "scope/local-dash": {
+      "suite": "base",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "scope/dynamic-unset": {
+      "suite": "base",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "scope/source-args": {
+      "suite": "base",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "scope/source-noargs": {
+      "suite": "base",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "scope/readonly-status": {
+      "suite": "base",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "scope/export-attr": {
+      "suite": "base",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "scope/getopts-colon": {
+      "suite": "base",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "scope/getopts-reset": {
+      "suite": "base",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "scope/printf-v": {
+      "suite": "base",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "scope/funcname": {
+      "suite": "base",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "scope/command-shadow": {
+      "suite": "base",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "scope/alias-parse": {
+      "suite": "base",
+      "class": "behavior",
+      "modes": {
+        "c": [
+          "rc",
+          "out",
+          "stderr-presence"
+        ]
+      }
+    },
+    "scope/allexport": {
+      "suite": "base",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "grammar/comment-line": {
+      "suite": "base",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "grammar/substitution-case": {
+      "suite": "base",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "grammar/substitution-heredoc": {
+      "suite": "base",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "grammar/heredoc-backslash": {
+      "suite": "base",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "grammar/heredoc-two": {
+      "suite": "base",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "grammar/heredoc-mixed": {
+      "suite": "base",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "grammar/pipe-stderr": {
+      "suite": "base",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "grammar/subshell-function": {
+      "suite": "base",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "grammar/parse-incremental": {
+      "suite": "base",
+      "class": "behavior",
+      "modes": {
+        "c": [
+          "files",
+          "stderr-text"
+        ]
+      }
+    },
+    "grammar/missing-fi": {
+      "suite": "base",
+      "class": "stderr-text",
+      "modes": {
+        "c": [
+          "stderr-text"
+        ]
+      }
+    },
+    "grammar/missing-quote": {
+      "suite": "base",
+      "class": "stderr-text",
+      "modes": {
+        "c": [
+          "stderr-text"
+        ]
+      }
+    },
+    "grammar/missing-redirect": {
+      "suite": "base",
+      "class": "stderr-text",
+      "modes": {
+        "c": [
+          "stderr-text"
+        ]
+      }
+    },
+    "grammar/empty-substitution": {
+      "suite": "base",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "grammar/backticks": {
+      "suite": "base",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "grammar/continued-pipe": {
+      "suite": "base",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "io/noclobber": {
+      "suite": "base",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "io/force-clobber": {
+      "suite": "base",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "io/ambiguous": {
+      "suite": "base",
+      "class": "stderr-text",
+      "modes": {
+        "c": [
+          "stderr-text"
+        ]
+      }
+    },
+    "io/empty-target": {
+      "suite": "base",
+      "class": "stderr-text",
+      "modes": {
+        "c": [
+          "stderr-text"
+        ]
+      }
+    },
+    "io/glob-target": {
+      "suite": "base",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "io/duplicate": {
+      "suite": "base",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "io/same-target": {
+      "suite": "base",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "io/persist-fd": {
+      "suite": "base",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "io/dynamic-fd": {
+      "suite": "base",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "io/move-fd": {
+      "suite": "base",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "io/close-fd": {
+      "suite": "base",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "io/shared-offset": {
+      "suite": "base",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "io/readwrite": {
+      "suite": "base",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "io/read-raw-crlf": {
+      "suite": "base",
+      "class": "behavior",
+      "modes": {
+        "c": [
+          "out"
+        ]
+      }
+    },
+    "io/read-last": {
+      "suite": "base",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "io/read-N": {
+      "suite": "base",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "io/read-d-null": {
+      "suite": "base",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "io/read-unicode": {
+      "suite": "base",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "io/read-ifs": {
+      "suite": "base",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "io/read-timeout": {
+      "suite": "base",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "io/read-eof": {
+      "suite": "base",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "io/mapfile-delim": {
+      "suite": "base",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "io/mapfile-null": {
+      "suite": "base",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "io/mapfile-callback": {
+      "suite": "base",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "io/mapfile-offset": {
+      "suite": "base",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "io/procsub-compare": {
+      "suite": "base",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "io/procsub-output": {
+      "suite": "base",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "io/procsub-early": {
+      "suite": "base",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "io/nul-pipe": {
+      "suite": "base",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "io/byte-ff": {
+      "suite": "base",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "io/pipe-close": {
+      "suite": "base",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "io/no-final-newline": {
+      "suite": "base",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "io/subst-redirect": {
+      "suite": "base",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "glob/dot": {
+      "suite": "base",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "glob/ignore": {
+      "suite": "base",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "glob/empty": {
+      "suite": "base",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "glob/fail": {
+      "suite": "base",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "glob/no-case": {
+      "suite": "base",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "glob/globstar": {
+      "suite": "base",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "glob/extglob": {
+      "suite": "base",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "glob/extmatch": {
+      "suite": "base",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "glob/quoted-metachar": {
+      "suite": "base",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "glob/redirect-one": {
+      "suite": "base",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "test/regex-quoted": {
+      "suite": "base",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "test/regex-longest": {
+      "suite": "base",
+      "class": "behavior",
+      "modes": {
+        "c": [
+          "out"
+        ]
+      }
+    },
+    "test/regex-groups": {
+      "suite": "base",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "test/regex-syntax": {
+      "suite": "base",
+      "class": "stderr-text",
+      "modes": {
+        "c": [
+          "stderr-text"
+        ]
+      }
+    },
+    "test/regex-nocase": {
+      "suite": "base",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "test/short-circuit": {
+      "suite": "base",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "test/file-same": {
+      "suite": "base",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "test/var-exists": {
+      "suite": "base",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "test/numeric": {
+      "suite": "base",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "test/quoting": {
+      "suite": "base",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "io/read-char": {
+      "suite": "base",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "io/read-one-character": {
+      "suite": "base",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "io/read-char-file": {
+      "suite": "base",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "io/read-timeout-subst": {
+      "suite": "base",
+      "class": "behavior",
+      "modes": {
+        "c": [
+          "out"
+        ]
+      }
+    },
+    "io/redirect-protect": {
+      "suite": "base",
+      "class": "stderr-text",
+      "modes": {
+        "c": [
+          "stderr-text"
+        ]
+      }
+    },
+    "io/redirect-safe": {
+      "suite": "base",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "io/redirect-input": {
+      "suite": "base",
+      "class": "stderr-text",
+      "modes": {
+        "c": [
+          "stderr-text"
+        ]
+      }
+    },
+    "io/append-multi": {
+      "suite": "base",
+      "class": "stderr-text",
+      "modes": {
+        "c": [
+          "stderr-text"
+        ]
+      }
+    },
+    "io/trace-fd": {
+      "suite": "base",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "io/redirect-prefix": {
+      "suite": "base",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "control/set-n": {
+      "suite": "base",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "control/subst-explicit": {
+      "suite": "base",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "control/subst-posix": {
+      "suite": "base",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "control/pipe-exit": {
+      "suite": "base",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "control/err-group": {
+      "suite": "base",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "control/err-conditional-func": {
+      "suite": "base",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "control/invalid-set": {
+      "suite": "base",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "control/invalid-shopt": {
+      "suite": "base",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "control/wait-pid": {
+      "suite": "base",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "words/subst-trailing-cr": {
+      "suite": "base",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "words/subst-embedded-cr": {
+      "suite": "base",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "words/empty-slice-count": {
+      "suite": "base",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "words/printf-q": {
+      "suite": "base",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "words/printf-percent-b": {
+      "suite": "base",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "words/printf-width": {
+      "suite": "base",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "words/printf-count": {
+      "suite": "base",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "words/printf-epoch": {
+      "suite": "base",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "words/printf-unicode": {
+      "suite": "base",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "words/default-nested-brace": {
+      "suite": "base",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "words/special-ifs": {
+      "suite": "base",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "tools/grep-zero": {
+      "suite": "base",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "tools/grep-quiet": {
+      "suite": "base",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "tools/grep-empty": {
+      "suite": "base",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "tools/grep-leftmost": {
+      "suite": "base",
+      "class": "behavior",
+      "modes": {
+        "c": [
+          "out"
+        ]
+      }
+    },
+    "tools/grep-after-m": {
+      "suite": "base",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "tools/sed-range": {
+      "suite": "base",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "tools/sed-null": {
+      "suite": "base",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "tools/sed-backup": {
+      "suite": "base",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "tools/sed-multiline": {
+      "suite": "base",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "tools/awk-field": {
+      "suite": "base",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "tools/awk-format": {
+      "suite": "base",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "tools/awk-split": {
+      "suite": "base",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "tools/sort-version": {
+      "suite": "base",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "tools/sort-stable": {
+      "suite": "base",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "tools/sort-zero": {
+      "suite": "base",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "tools/uniq-compare": {
+      "suite": "base",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "tools/cut-complement": {
+      "suite": "base",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "tools/wc-utf8": {
+      "suite": "base",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "tools/head-negative": {
+      "suite": "base",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "tools/tail-plus": {
+      "suite": "base",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "tools/tr-squeeze": {
+      "suite": "base",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "tools/xargs-empty": {
+      "suite": "base",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "tools/xargs-batch": {
+      "suite": "base",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "tools/find-prune": {
+      "suite": "base",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "tools/find-print0": {
+      "suite": "base",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "tools/diff-exit": {
+      "suite": "base",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "tools/tee-append": {
+      "suite": "base",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "tools/base64-wrap": {
+      "suite": "base",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "tools/seq-precision": {
+      "suite": "base",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "tools/date-utc": {
+      "suite": "base",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "io/read-N-short": {
+      "suite": "base",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "io/read-n-short": {
+      "suite": "base",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "io/read-N-exact": {
+      "suite": "base",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "io/read-N-zero": {
+      "suite": "base",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "io/read-empty": {
+      "suite": "base",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "io/printf-closed-strict": {
+      "suite": "base",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "io/echo-closed-strict": {
+      "suite": "base",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "io/redir-order": {
+      "suite": "base",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "control/background-e": {
+      "suite": "base",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "control/function-guard-e": {
+      "suite": "base",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "control/subst-force-guard": {
+      "suite": "base",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "control/negated-pipe": {
+      "suite": "base",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "scope/getopts-explicit": {
+      "suite": "base",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "scope/unset-shadow": {
+      "suite": "base",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "scope/nameref-plain": {
+      "suite": "base",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "scope/unset-normal": {
+      "suite": "base",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "words/quoted-empty-array": {
+      "suite": "base",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "words/sparse-empty-slice": {
+      "suite": "base",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "words/empty-at-slice": {
+      "suite": "base",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "words/no-subst-amp": {
+      "suite": "base",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "words/crlf-file": {
+      "suite": "base",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "words/utf8-bmp": {
+      "suite": "base",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "grep/null-number": {
+      "suite": "base",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "grep/null-filename": {
+      "suite": "base",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "grep/null-only": {
+      "suite": "base",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "grep/null-context": {
+      "suite": "base",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "grep/null-cr": {
+      "suite": "base",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "grep/null-max": {
+      "suite": "base",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "grep/max-context": {
+      "suite": "base",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "grep/max-adjacent": {
+      "suite": "base",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "grep/max-zero": {
+      "suite": "base",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "grep/max-count": {
+      "suite": "base",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "grep/max-invert": {
+      "suite": "base",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "grep/list-status": {
+      "suite": "base",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "grep/list-count": {
+      "suite": "base",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "grep/quiet-count": {
+      "suite": "base",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "grep/empty-file": {
+      "suite": "base",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "grep/empty-pattern": {
+      "suite": "base",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "grep/patterns-mixed": {
+      "suite": "base",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "grep/options": {
+      "suite": "base",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "grep/context-order": {
+      "suite": "base",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "grep/only-context": {
+      "suite": "base",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "grep/directory": {
+      "suite": "base",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "grep/invalid-context": {
+      "suite": "base",
+      "class": "stderr-text",
+      "modes": {
+        "c": [
+          "stderr-text"
+        ]
+      }
+    },
+    "sed/zero-first": {
+      "suite": "base",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "sed/zero-no-end": {
+      "suite": "base",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "sed/zero-negate": {
+      "suite": "base",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "sed/zero-separate": {
+      "suite": "base",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "sed/zero-invalid": {
+      "suite": "base",
+      "class": "stderr-text",
+      "modes": {
+        "c": [
+          "stderr-text"
+        ]
+      }
+    },
+    "sed/zero-step": {
+      "suite": "base",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "sed/regular-range": {
+      "suite": "base",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "sort/leading-zeros": {
+      "suite": "base",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "sort/version-stable": {
+      "suite": "base",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "sort/version-tilde": {
+      "suite": "base",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "sort/version-files": {
+      "suite": "base",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "sort/version-wide": {
+      "suite": "base",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "sort/version-check": {
+      "suite": "base",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "sort/version-key": {
+      "suite": "base",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "map/attached": {
+      "suite": "base",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "map/origin-zero": {
+      "suite": "base",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "map/callback-origin": {
+      "suite": "base",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "map/callback-quote": {
+      "suite": "base",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "map/callback-delimiter": {
+      "suite": "base",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "map/callback-mutation": {
+      "suite": "base",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "map/invalid-numbers": {
+      "suite": "base",
+      "class": "stderr-text",
+      "modes": {
+        "c": [
+          "stderr-text"
+        ]
+      }
+    },
+    "map/invalid-flag": {
+      "suite": "base",
+      "class": "stderr-text",
+      "modes": {
+        "c": [
+          "stderr-text"
+        ]
+      }
+    },
+    "map/zero": {
+      "suite": "base",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "map/embedded-nul": {
+      "suite": "base",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "map/fd": {
+      "suite": "base",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "map/readonly": {
+      "suite": "base",
+      "class": "stderr-text",
+      "modes": {
+        "c": [
+          "stderr-text"
+        ]
+      }
+    },
+    "map/no-input": {
+      "suite": "base",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "locals/nested": {
+      "suite": "base",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "locals/repeated": {
+      "suite": "base",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "locals/shopt": {
+      "suite": "base",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "locals/temporary": {
+      "suite": "base",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "locals/no-dash": {
+      "suite": "base",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "locals/late": {
+      "suite": "base",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "locals/global-rhs": {
+      "suite": "base",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "locals/global-nested": {
+      "suite": "base",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "wait/no-job": {
+      "suite": "base",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "wait/filtered": {
+      "suite": "base",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "wait/explicit": {
+      "suite": "base",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "wait/bare": {
+      "suite": "base",
+      "class": "stderr-text",
+      "modes": {
+        "c": [
+          "stderr-text"
+        ]
+      }
+    },
+    "wait/repeated": {
+      "suite": "base",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "wait/invalid": {
+      "suite": "base",
+      "class": "stderr-text",
+      "modes": {
+        "c": [
+          "stderr-text"
+        ]
+      }
+    },
+    "wait/two": {
+      "suite": "base",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "split/leading-and-trailing": {
+      "suite": "base",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "split/space-quote": {
+      "suite": "base",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "split/quoted-unset": {
+      "suite": "base",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "split/array-empty": {
+      "suite": "base",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "split/plain-quotes": {
+      "suite": "base",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "split/empty-at": {
+      "suite": "base",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "locals/global-integer": {
+      "suite": "base",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "locals/global-array": {
+      "suite": "base",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "locals/global-whole": {
+      "suite": "base",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "locals/global-export": {
+      "suite": "base",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "locals/global-readonly": {
+      "suite": "base",
+      "class": "stderr-text",
+      "modes": {
+        "c": [
+          "stderr-text"
+        ]
+      }
+    },
+    "attr/persistent": {
+      "suite": "base",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "attr/read-and-local": {
+      "suite": "base",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "attr/array": {
+      "suite": "base",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "attr/printf": {
+      "suite": "base",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "arrays/append-plain": {
+      "suite": "base",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "wait/subshell": {
+      "suite": "base",
+      "class": "stderr-text",
+      "modes": {
+        "c": [
+          "stderr-text"
+        ]
+      }
+    },
+    "wait/clear": {
+      "suite": "base",
+      "class": "stderr-text",
+      "modes": {
+        "c": [
+          "stderr-text"
+        ]
+      }
+    },
+    "wait/invalid-filter": {
+      "suite": "base",
+      "class": "stderr-text",
+      "modes": {
+        "c": [
+          "stderr-text"
+        ]
+      }
+    },
+    "wait/readonly": {
+      "suite": "base",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "map/callback-reader": {
+      "suite": "base",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "map/callback-strict": {
+      "suite": "base",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "map/assoc": {
+      "suite": "base",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "map/mixed": {
+      "suite": "base",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "sort/unique-key": {
+      "suite": "base",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "sort/unique-multi": {
+      "suite": "base",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "sort/reverse-ties": {
+      "suite": "base",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "sort/check-ties": {
+      "suite": "base",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "sort/version-merge": {
+      "suite": "base",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "sort/merge-unique": {
+      "suite": "base",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "grep/context-after-short": {
+      "suite": "base",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "grep/only-filename": {
+      "suite": "base",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "refs/negative": {
+      "suite": "base",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "refs/sparse-default": {
+      "suite": "base",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "refs/dynamic": {
+      "suite": "base",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "refs/chain": {
+      "suite": "base",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "refs/assoc": {
+      "suite": "base",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "refs/test-v": {
+      "suite": "base",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "refs/declaration": {
+      "suite": "base",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "refs/arithmetic": {
+      "suite": "base",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "refs/dollar-index": {
+      "suite": "base",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "refs/expression": {
+      "suite": "base",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "refs/assoc-variable": {
+      "suite": "base",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "refs/unset-array": {
+      "suite": "base",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "refs/readonly": {
+      "suite": "base",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "refs/transforms": {
+      "suite": "base",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "refs/local": {
+      "suite": "base",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "refs/rebind": {
+      "suite": "base",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "refs/unset-index": {
+      "suite": "base",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "refs/missing": {
+      "suite": "base",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "refs/all": {
+      "suite": "base",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "refs/star": {
+      "suite": "base",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "refs/empty": {
+      "suite": "base",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "refs/explicit-again": {
+      "suite": "base",
+      "class": "stderr-text",
+      "modes": {
+        "c": [
+          "stderr-text"
+        ]
+      }
+    },
+    "refs/variables-first": {
+      "suite": "base",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "refs/variables-only": {
+      "suite": "base",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "refs/unknown-function": {
+      "suite": "base",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "refs/function-with-ref": {
+      "suite": "base",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "refs/local-hole": {
+      "suite": "base",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "refs/length-nounset": {
+      "suite": "base",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "refs/length-declared": {
+      "suite": "base",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "refs/length-cleared": {
+      "suite": "base",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "refs/length-indirect": {
+      "suite": "base",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "refs/length-assoc": {
+      "suite": "base",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "refs/length-scalar": {
+      "suite": "base",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "refs/length-empty": {
+      "suite": "base",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "refs/length-positions": {
+      "suite": "base",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "sort/version-dots": {
+      "suite": "base",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "sort/version-prefix": {
+      "suite": "base",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "streams/files-stdin": {
+      "suite": "base",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "streams/readers": {
+      "suite": "base",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "streams/temp-func": {
+      "suite": "base",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "streams/dev-redirect": {
+      "suite": "base",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "streams/exec-env": {
+      "suite": "base",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "streams/cat-filename": {
+      "suite": "base",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "streams/missing": {
+      "suite": "base",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "streams/directory": {
+      "suite": "base",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "streams/wc-directory": {
+      "suite": "base",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "streams/wc-missing": {
+      "suite": "base",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "streams/wc-pipe": {
+      "suite": "base",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "streams/wc-device": {
+      "suite": "base",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "streams/head-zero": {
+      "suite": "base",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "streams/tail-zero": {
+      "suite": "base",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "streams/header-missing": {
+      "suite": "base",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "streams/header-directory": {
+      "suite": "base",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "streams/header-negative": {
+      "suite": "base",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "args/empty-wrapper": {
+      "suite": "extended",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "args/missing-optional": {
+      "suite": "extended",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "args/positional-substitution": {
+      "suite": "extended",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "args/ifs-star-join": {
+      "suite": "extended",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "args/array-join": {
+      "suite": "extended",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "args/empty-array-operators": {
+      "suite": "extended",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "args/quoted-slices": {
+      "suite": "extended",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "args/empty-slice-affix": {
+      "suite": "extended",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "args/double-at-array": {
+      "suite": "extended",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "args/unquoted-ifs-subst": {
+      "suite": "extended",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "args/ifs-multibyte": {
+      "suite": "extended",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "args/quoted-default-literal": {
+      "suite": "extended",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "args/nonwhitespace-literals": {
+      "suite": "extended",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "args/replacement-variable": {
+      "suite": "extended",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "args/replace-no-match": {
+      "suite": "extended",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "args/empty-pattern": {
+      "suite": "extended",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "args/zero-width-pattern": {
+      "suite": "extended",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "args/slice-arithmetic": {
+      "suite": "extended",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "args/prefix-star-empty": {
+      "suite": "extended",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "args/brace-adjacent": {
+      "suite": "extended",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "args/glob-ifs": {
+      "suite": "extended",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "args/printf-roundtrip": {
+      "suite": "extended",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "vars/negative-append": {
+      "suite": "extended",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "vars/negative-sparse-slice": {
+      "suite": "extended",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "vars/scalar-into-array": {
+      "suite": "extended",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "vars/append-typed": {
+      "suite": "extended",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "vars/whole-array-unset": {
+      "suite": "extended",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "vars/assoc-append": {
+      "suite": "extended",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "vars/assoc-attr": {
+      "suite": "extended",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "vars/assoc-v-quoted": {
+      "suite": "extended",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "vars/dynamic-v": {
+      "suite": "extended",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "vars/element-default": {
+      "suite": "extended",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "vars/ref-subscript": {
+      "suite": "extended",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "vars/ref-mapfile": {
+      "suite": "extended",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "vars/ref-read": {
+      "suite": "extended",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "vars/ref-local-shadow": {
+      "suite": "extended",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "vars/inherit-local": {
+      "suite": "extended",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "vars/local-unset": {
+      "suite": "extended",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "vars/local-int-eval": {
+      "suite": "extended",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "vars/read-array-clear": {
+      "suite": "extended",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "vars/local-export": {
+      "suite": "extended",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "vars/prefix-unset": {
+      "suite": "extended",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "vars/readonly-local": {
+      "suite": "extended",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "vars/readonly-read": {
+      "suite": "extended",
+      "class": "behavior",
+      "modes": {
+        "c": [
+          "out",
+          "stderr-text"
+        ]
+      }
+    },
+    "vars/printf-v-negative-index": {
+      "suite": "extended",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "flow/lastpipe-read": {
+      "suite": "extended",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "flow/lastpipe-mapfile": {
+      "suite": "extended",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "flow/lastpipe-return": {
+      "suite": "extended",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "flow/lastpipe-break": {
+      "suite": "extended",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "flow/lastpipe-restore": {
+      "suite": "extended",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "flow/pipefail-guard": {
+      "suite": "extended",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "flow/pipefail-err": {
+      "suite": "extended",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "flow/pipefail-err-out": {
+      "suite": "extended",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "flow/err-in-func": {
+      "suite": "extended",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "flow/err-in-cmdsubst": {
+      "suite": "extended",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "flow/err-func-guard": {
+      "suite": "extended",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "flow/err-return": {
+      "suite": "extended",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "flow/exit-guard": {
+      "suite": "extended",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "flow/exit-local": {
+      "suite": "extended",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "flow/exit-previous": {
+      "suite": "extended",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "flow/cmdsubst-unset": {
+      "suite": "extended",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "flow/subst-status": {
+      "suite": "extended",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "flow/inherit-guard": {
+      "suite": "extended",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "flow/subshell-return": {
+      "suite": "extended",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "flow/nested-loop": {
+      "suite": "extended",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "flow/case-fallthrough": {
+      "suite": "extended",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "flow/source-return": {
+      "suite": "extended",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "flow/getopts-local": {
+      "suite": "extended",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "flow/conditional-local-options": {
+      "suite": "extended",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "flow/local-dash-pipefail": {
+      "suite": "extended",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "flow/opt-restore-return": {
+      "suite": "extended",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "flow/not-found-guard": {
+      "suite": "extended",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "flow/regex-clear": {
+      "suite": "extended",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "flow/test-shortcircuit": {
+      "suite": "extended",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "flow/cond-regex-variable": {
+      "suite": "extended",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "flow/arith-ternary": {
+      "suite": "extended",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "flow/arith-array-order": {
+      "suite": "extended",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "flow/arith-divzero": {
+      "suite": "extended",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "redirect/noclobber-combined": {
+      "suite": "extended",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "redirect/noclobber-append": {
+      "suite": "extended",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "redirect/noclobber-variable": {
+      "suite": "extended",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "redirect/array-many": {
+      "suite": "extended",
+      "class": "stderr-text",
+      "modes": {
+        "c": [
+          "stderr-text"
+        ]
+      }
+    },
+    "redirect/array-empty": {
+      "suite": "extended",
+      "class": "stderr-text",
+      "modes": {
+        "c": [
+          "stderr-text"
+        ]
+      }
+    },
+    "redirect/ambiguous-prefix": {
+      "suite": "extended",
+      "class": "stderr-text",
+      "modes": {
+        "c": [
+          "stderr-text"
+        ]
+      }
+    },
+    "redirect/nonwhite-ifs": {
+      "suite": "extended",
+      "class": "stderr-text",
+      "modes": {
+        "c": [
+          "stderr-text"
+        ]
+      }
+    },
+    "redirect/multiple-failure": {
+      "suite": "extended",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "redirect/dup-invalid-first": {
+      "suite": "extended",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "redirect/dup-invalid-last": {
+      "suite": "extended",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "redirect/move-restore": {
+      "suite": "extended",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "redirect/close-restore": {
+      "suite": "extended",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "redirect/fd-func": {
+      "suite": "extended",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "redirect/compound-persist": {
+      "suite": "extended",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "redirect/pipe-and": {
+      "suite": "extended",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "redirect/pipe-and-stdout": {
+      "suite": "extended",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "redirect/nullglob": {
+      "suite": "extended",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "redirect/forward-stderr": {
+      "suite": "extended",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "redirect/heredoc-side-effects": {
+      "suite": "extended",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "redirect/herestring-array": {
+      "suite": "extended",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "redirect/heredoc-expansion": {
+      "suite": "extended",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "redirect/here-tabstrip": {
+      "suite": "extended",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "redirect/command-read": {
+      "suite": "extended",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "redirect/cmdsub-only": {
+      "suite": "extended",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "reader/head-file": {
+      "suite": "extended",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "reader/head-bytes": {
+      "suite": "extended",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "reader/grep-max": {
+      "suite": "extended",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "reader/grep-after-context": {
+      "suite": "extended",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "reader/grep-invert-max": {
+      "suite": "extended",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "reader/grep-zero": {
+      "suite": "extended",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "reader/grep-null": {
+      "suite": "extended",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "reader/sed-quit": {
+      "suite": "extended",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "reader/sed-limited": {
+      "suite": "extended",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "reader/map-mixed": {
+      "suite": "extended",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "reader/map-zero-offset": {
+      "suite": "extended",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "reader/map-terminal-null": {
+      "suite": "extended",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "reader/map-callback-nul": {
+      "suite": "extended",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "reader/map-callback-status": {
+      "suite": "extended",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "reader/map-skip-null": {
+      "suite": "extended",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "reader/map-crlf": {
+      "suite": "extended",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "reader/map-embedded-nul-limit": {
+      "suite": "extended",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "reader/read-N-ifs": {
+      "suite": "extended",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "reader/read-n-null": {
+      "suite": "extended",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "reader/read-N-null": {
+      "suite": "extended",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "reader/read-delim-backslash": {
+      "suite": "extended",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "reader/read-N-backslash": {
+      "suite": "extended",
+      "class": "behavior",
+      "modes": {
+        "c": [
+          "out"
+        ]
+      }
+    },
+    "reader/read-blank-ifs": {
+      "suite": "extended",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "reader/read-reply": {
+      "suite": "extended",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "reader/read-array-no-final": {
+      "suite": "extended",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "reader/read-time-zero": {
+      "suite": "extended",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "reader/read-pipe-else": {
+      "suite": "extended",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "reader/ifs-var-temporary": {
+      "suite": "extended",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "writer/lastpipe-exit": {
+      "suite": "extended",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "writer/lastpipe-return": {
+      "suite": "extended",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "writer/lastpipe-continue": {
+      "suite": "extended",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "writer/lastpipe-function": {
+      "suite": "extended",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "writer/lastpipe-exit-trap": {
+      "suite": "extended",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "writer/lastpipe-nested-return": {
+      "suite": "extended",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "writer/failed-read-e": {
+      "suite": "extended",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "writer/failed-read-guard": {
+      "suite": "extended",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "writer/failed-close": {
+      "suite": "extended",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "writer/empty-subst-nounset": {
+      "suite": "extended",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "parse/short-circuit": {
+      "suite": "extended",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "parse/subshell-heredoc": {
+      "suite": "extended",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "parse/heredoc-nested": {
+      "suite": "extended",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "parse/command-comment": {
+      "suite": "extended",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "parse/line-continuation": {
+      "suite": "extended",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "protect/and": {
+      "suite": "extended",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "protect/dup": {
+      "suite": "extended",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "protect/standard": {
+      "suite": "extended",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "protect/force": {
+      "suite": "extended",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "protect/append": {
+      "suite": "extended",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "protect/and-first": {
+      "suite": "extended",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "protect/and-strict": {
+      "suite": "extended",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "protect/and-variable": {
+      "suite": "extended",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "protect/and-stdout-only": {
+      "suite": "extended",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "laststage/pipe-exit": {
+      "suite": "extended",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "laststage/pipe-return": {
+      "suite": "extended",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "laststage/pipe-ordinary": {
+      "suite": "extended",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "laststage/pipe-andor": {
+      "suite": "extended",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "laststage/pipe-strict": {
+      "suite": "extended",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "laststage/pipe-break": {
+      "suite": "extended",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "laststage/pipe-subshell": {
+      "suite": "extended",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "laststage/pipe-while": {
+      "suite": "extended",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "nul/read-raw": {
+      "suite": "extended",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "nul/read-delim": {
+      "suite": "extended",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "nul/read-zero": {
+      "suite": "extended",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "nul/read-four-characters": {
+      "suite": "extended",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "nul/read-null-multi": {
+      "suite": "extended",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "nul/read-n-null-delim": {
+      "suite": "extended",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "records/grep-line-empty": {
+      "suite": "extended",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "records/grep-only-empty": {
+      "suite": "extended",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "records/grep-whole": {
+      "suite": "extended",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "records/grep-flags-order": {
+      "suite": "extended",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "records/grep-multifile-context": {
+      "suite": "extended",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "records/grep-newline-pattern": {
+      "suite": "extended",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "records/grep-pattern-file": {
+      "suite": "extended",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "records/grep-binary-ignore": {
+      "suite": "extended",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "records/grep-quiet-after-error": {
+      "suite": "extended",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "records/grep-no-newline": {
+      "suite": "extended",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "records/grep-null-offset": {
+      "suite": "extended",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "records/grep-null-dot": {
+      "suite": "extended",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "records/grep-only-offset-multi": {
+      "suite": "extended",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "records/grep-pattern-status": {
+      "suite": "extended",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "records/sed-extended": {
+      "suite": "extended",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "records/sed-zero-length": {
+      "suite": "extended",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "records/sed-reuse": {
+      "suite": "extended",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "records/sed-hold": {
+      "suite": "extended",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "records/sed-inplace-multi": {
+      "suite": "extended",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "records/sed-quit-inplace": {
+      "suite": "extended",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "records/sed-relative-ranges": {
+      "suite": "extended",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "records/sed-branches": {
+      "suite": "extended",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "records/sed-null-regex": {
+      "suite": "extended",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "records/sed-no-final-newline": {
+      "suite": "extended",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "records/awk-line-state": {
+      "suite": "extended",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "records/awk-regex-fs": {
+      "suite": "extended",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "records/awk-empty-fs": {
+      "suite": "extended",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "records/awk-blank-rs": {
+      "suite": "extended",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "records/awk-match": {
+      "suite": "extended",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "records/awk-string-number": {
+      "suite": "extended",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "records/awk-split-empty": {
+      "suite": "extended",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "records/awk-nextfile": {
+      "suite": "extended",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "records/awk-end-status": {
+      "suite": "extended",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "records/awk-args": {
+      "suite": "extended",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "records/awk-multi-rs": {
+      "suite": "extended",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "records/grep-invert": {
+      "suite": "extended",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "records/grep-invert-file": {
+      "suite": "extended",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "records/grep-count-nohit": {
+      "suite": "extended",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "records/grep-offset": {
+      "suite": "extended",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "records/grep-multi-context": {
+      "suite": "extended",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "order/sort-numeric-suffix": {
+      "suite": "extended",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "order/sort-key-offset": {
+      "suite": "extended",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "order/sort-key-blanks": {
+      "suite": "extended",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "order/sort-global-mixed": {
+      "suite": "extended",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "order/sort-version-path": {
+      "suite": "extended",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "order/sort-unique-fold": {
+      "suite": "extended",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "order/sort-inplace": {
+      "suite": "extended",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "order/sort-inplace-failed": {
+      "suite": "extended",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "order/sort-null-unique": {
+      "suite": "extended",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "order/uniq-count-fields": {
+      "suite": "extended",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "order/uniq-repeated": {
+      "suite": "extended",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "order/uniq-null": {
+      "suite": "extended",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "order/sort-n-plus": {
+      "suite": "extended",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "order/sort-g-plus": {
+      "suite": "extended",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "utilities/cut-raw": {
+      "suite": "extended",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "utilities/cut-zero": {
+      "suite": "extended",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "utilities/cut-ranges": {
+      "suite": "extended",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "utilities/tr-delete": {
+      "suite": "extended",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "utilities/tr-repeat": {
+      "suite": "extended",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "utilities/paste-uneven": {
+      "suite": "extended",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "utilities/paste-stdin": {
+      "suite": "extended",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "utilities/tac-end": {
+      "suite": "extended",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "utilities/comm-duplicates": {
+      "suite": "extended",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "utilities/join-duplicates": {
+      "suite": "extended",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "utilities/tee-fail": {
+      "suite": "extended",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "utilities/cp-multi": {
+      "suite": "extended",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "utilities/mv-noclobber": {
+      "suite": "extended",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "utilities/find-length": {
+      "suite": "extended",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "utilities/find-maxdepth": {
+      "suite": "extended",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "utilities/find-exec-plus": {
+      "suite": "extended",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "utilities/xargs-quoted": {
+      "suite": "extended",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "utilities/xargs-nul": {
+      "suite": "extended",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "utilities/sha-list": {
+      "suite": "extended",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "utilities/base64-no-lf": {
+      "suite": "extended",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "utilities/base64-binary": {
+      "suite": "extended",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "utilities/cmp-prefix": {
+      "suite": "extended",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "utilities/diff-space": {
+      "suite": "extended",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "utilities/cut-adjacent": {
+      "suite": "extended",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "utilities/cut-overlap": {
+      "suite": "extended",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "utilities/cut-separated": {
+      "suite": "extended",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "bindings/assoc-following-key": {
+      "suite": "extended",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "bindings/assoc-update-only": {
+      "suite": "extended",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "bindings/assoc-update-second": {
+      "suite": "extended",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "bindings/assoc-first-empty": {
+      "suite": "extended",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "bindings/assoc-single-plus": {
+      "suite": "extended",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "bindings/assoc-quoted-value": {
+      "suite": "extended",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "bindings/assoc-plain-variable": {
+      "suite": "extended",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "bindings/assoc-quoted-key": {
+      "suite": "extended",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "bindings/assoc-values": {
+      "suite": "extended",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "bindings/assoc-pairs-ambiguity": {
+      "suite": "extended",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "bindings/assoc-set-v": {
+      "suite": "extended",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "bindings/assoc-qualified-keys": {
+      "suite": "extended",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "bindings/int-assign": {
+      "suite": "extended",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "bindings/int-compound": {
+      "suite": "extended",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "bindings/int-append": {
+      "suite": "extended",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "bindings/int-read": {
+      "suite": "extended",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "bindings/subscript-increment": {
+      "suite": "extended",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "bindings/array-compound": {
+      "suite": "extended",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "bindings/ref-whole-array": {
+      "suite": "extended",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "bindings/ref-array-append": {
+      "suite": "extended",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "bindings/ref-array-empty": {
+      "suite": "extended",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "bindings/ref-assoc-array": {
+      "suite": "extended",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "bindings/case-attr-assoc": {
+      "suite": "extended",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "bindings/empty-quoted-scalar": {
+      "suite": "extended",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "bindings/empty-quoted-indexed": {
+      "suite": "extended",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "bindings/at-null-replace": {
+      "suite": "extended",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "bindings/at-unset-replace": {
+      "suite": "extended",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "bindings/at-scalar-replace": {
+      "suite": "extended",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "bindings/at-array-empty-element": {
+      "suite": "extended",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "bindings/local-export-to-child": {
+      "suite": "extended",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "bindings/local-export-explicit": {
+      "suite": "extended",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "bindings/local-export-to-awk": {
+      "suite": "extended",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "bindings/local-export-empty": {
+      "suite": "extended",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "bindings/local-export-prefix": {
+      "suite": "extended",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "bindings/local-export-restore": {
+      "suite": "extended",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "decode/base64-short": {
+      "suite": "extended",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "decode/base64-short-strict": {
+      "suite": "extended",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "decode/base64-padded": {
+      "suite": "extended",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "decode/base64-invalid": {
+      "suite": "extended",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "decode/base64-whitespace": {
+      "suite": "extended",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "decode/base64-bad-pad": {
+      "suite": "extended",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "decode/base64-extra-pad": {
+      "suite": "extended",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "decode/base64-concat": {
+      "suite": "extended",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "decode/base64-truncated": {
+      "suite": "extended",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "decode/base64-wrap-crlf": {
+      "suite": "extended",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    },
+    "decode/base64-ignore": {
+      "suite": "extended",
+      "class": "exact",
+      "modes": {
+        "c": []
+      }
+    }
+  },
+  "diffs": [
+    {
+      "id": "words/unicode",
+      "script": "s='a中🌲é'; echo \"${#s}\" \"${s:1:2}\" \"${s//?/x}\"; printf '%s\\n' \"${s%?}\"\n",
+      "argv": [],
+      "modes": {
+        "c": {
+          "diff": [
+            "out"
+          ],
+          "bash": {
+            "rc": 0,
+            "out": {
+              "hex": "3520e4b8adf09f8c2078787878780a61e4b8adf09f8cb20a"
+            },
+            "err": "",
+            "files": {}
+          },
+          "flash": {
+            "rc": 0,
+            "out": "4 中🌲 xxxx\na中🌲\n",
+            "err": "",
+            "files": {}
+          }
+        }
+      },
+      "suite": "base",
+      "class": "behavior"
+    },
+    {
+      "id": "scope/alias-parse",
+      "script": "shopt -s expand_aliases\nalias greeting='echo hello'\ngreeting world\n",
+      "argv": [],
+      "modes": {
+        "c": {
+          "diff": [
+            "rc",
+            "out",
+            "stderr-presence"
+          ],
+          "bash": {
+            "rc": 0,
+            "out": "hello world\n",
+            "err": "",
+            "files": {}
+          },
+          "flash": {
+            "rc": 127,
+            "out": "",
+            "err": "flash-sh: line 3: greeting: command not found\n",
+            "files": {}
+          }
+        }
+      },
+      "suite": "base",
+      "class": "behavior"
+    },
+    {
+      "id": "grammar/parse-incremental",
+      "script": "echo first > before\nif then\n",
+      "argv": [],
+      "modes": {
+        "c": {
+          "diff": [
+            "files",
+            "stderr-text"
+          ],
+          "bash": {
+            "rc": 2,
+            "out": "",
+            "err": "flash-sh: -c: line 2: syntax error near unexpected token `then'\nflash-sh: -c: line 2: `if then'\n",
+            "files": {
+              "before": [
+                "file",
+                "66697273740a"
+              ]
+            }
+          },
+          "flash": {
+            "rc": 2,
+            "out": "",
+            "err": "flash-sh: line 2: syntax error near unexpected token `then'\n",
+            "files": {}
+          }
+        }
+      },
+      "suite": "base",
+      "class": "behavior"
+    },
+    {
+      "id": "grammar/missing-fi",
+      "script": "if true; then echo x\n",
+      "argv": [],
+      "modes": {
+        "c": {
+          "diff": [
+            "stderr-text"
+          ],
+          "bash": {
+            "rc": 2,
+            "out": "",
+            "err": "flash-sh: -c: line 2: syntax error: unexpected end of file from `if' command on line 1\n",
+            "files": {}
+          },
+          "flash": {
+            "rc": 2,
+            "out": "",
+            "err": "flash-sh: line 2: syntax error: unexpected end of file\n",
+            "files": {}
+          }
+        }
+      },
+      "suite": "base",
+      "class": "stderr-text"
+    },
+    {
+      "id": "grammar/missing-quote",
+      "script": "echo 'unterminated\n",
+      "argv": [],
+      "modes": {
+        "c": {
+          "diff": [
+            "stderr-text"
+          ],
+          "bash": {
+            "rc": 2,
+            "out": "",
+            "err": "flash-sh: -c: line 1: unexpected EOF while looking for matching `''\n",
+            "files": {}
+          },
+          "flash": {
+            "rc": 2,
+            "out": "",
+            "err": "flash-sh: line 2: unexpected EOF while looking for matching `''\n",
+            "files": {}
+          }
+        }
+      },
+      "suite": "base",
+      "class": "stderr-text"
+    },
+    {
+      "id": "grammar/missing-redirect",
+      "script": "echo hi >\n",
+      "argv": [],
+      "modes": {
+        "c": {
+          "diff": [
+            "stderr-text"
+          ],
+          "bash": {
+            "rc": 2,
+            "out": "",
+            "err": "flash-sh: -c: line 1: syntax error near unexpected token `newline'\nflash-sh: -c: line 1: `echo hi >'\n",
+            "files": {}
+          },
+          "flash": {
+            "rc": 2,
+            "out": "",
+            "err": "flash-sh: line 1: syntax error near unexpected token `newline'\n",
+            "files": {}
+          }
+        }
+      },
+      "suite": "base",
+      "class": "stderr-text"
+    },
+    {
+      "id": "io/ambiguous",
+      "script": "v='one two'; echo value > $v; echo rc=$?\n",
+      "argv": [],
+      "modes": {
+        "c": {
+          "diff": [
+            "stderr-text"
+          ],
+          "bash": {
+            "rc": 0,
+            "out": "rc=1\n",
+            "err": "flash-sh: line 1: $v: ambiguous redirect\n",
+            "files": {}
+          },
+          "flash": {
+            "rc": 0,
+            "out": "rc=1\n",
+            "err": "flash-sh: line 1: ${v}: ambiguous redirect\n",
+            "files": {}
+          }
+        }
+      },
+      "suite": "base",
+      "class": "stderr-text"
+    },
+    {
+      "id": "io/empty-target",
+      "script": "v=''; echo value > $v; echo rc=$?\n",
+      "argv": [],
+      "modes": {
+        "c": {
+          "diff": [
+            "stderr-text"
+          ],
+          "bash": {
+            "rc": 0,
+            "out": "rc=1\n",
+            "err": "flash-sh: line 1: $v: ambiguous redirect\n",
+            "files": {}
+          },
+          "flash": {
+            "rc": 0,
+            "out": "rc=1\n",
+            "err": "flash-sh: line 1: ${v}: ambiguous redirect\n",
+            "files": {}
+          }
+        }
+      },
+      "suite": "base",
+      "class": "stderr-text"
+    },
+    {
+      "id": "io/read-raw-crlf",
+      "script": "printf 'xy\\r\\nline2\\r\\n' | while IFS= read -r line; do printf '%s:' \"${#line}\"; printf '%s' \"$line\"; done\n",
+      "argv": [],
+      "modes": {
+        "c": {
+          "diff": [
+            "out"
+          ],
+          "bash": {
+            "rc": 0,
+            "out": "3:xy\r6:line2\r",
+            "err": "",
+            "files": {}
+          },
+          "flash": {
+            "rc": 0,
+            "out": "2:xy5:line2",
+            "err": "",
+            "files": {}
+          }
+        }
+      },
+      "suite": "base",
+      "class": "behavior"
+    },
+    {
+      "id": "test/regex-longest",
+      "script": "[[ aa =~ (a|aa) ]]; echo \"${BASH_REMATCH[0]}:${BASH_REMATCH[1]}\"\n",
+      "argv": [],
+      "modes": {
+        "c": {
+          "diff": [
+            "out"
+          ],
+          "bash": {
+            "rc": 0,
+            "out": "aa:aa\n",
+            "err": "",
+            "files": {}
+          },
+          "flash": {
+            "rc": 0,
+            "out": "a:a\n",
+            "err": "",
+            "files": {}
+          }
+        }
+      },
+      "suite": "base",
+      "class": "behavior"
+    },
+    {
+      "id": "test/regex-syntax",
+      "script": "bad='['; [[ aaa =~ $bad ]]; echo \"$?\"\n",
+      "argv": [],
+      "modes": {
+        "c": {
+          "diff": [
+            "stderr-text"
+          ],
+          "bash": {
+            "rc": 0,
+            "out": "2\n",
+            "err": "flash-sh: line 1: [[: invalid regular expression `[': brackets ([ ]) not balanced\n",
+            "files": {}
+          },
+          "flash": {
+            "rc": 0,
+            "out": "2\n",
+            "err": "flash-sh: line 1: [[: invalid regular expression '['\n",
+            "files": {}
+          }
+        }
+      },
+      "suite": "base",
+      "class": "stderr-text"
+    },
+    {
+      "id": "io/read-timeout-subst",
+      "script": "read -r -t 0.05 x < <(sleep 0.3); echo rc=$?\n",
+      "argv": [],
+      "modes": {
+        "c": {
+          "diff": [
+            "out"
+          ],
+          "bash": {
+            "rc": 0,
+            "out": "rc=142\n",
+            "err": "",
+            "files": {}
+          },
+          "flash": {
+            "rc": 0,
+            "out": "rc=1\n",
+            "err": "",
+            "files": {}
+          }
+        }
+      },
+      "suite": "base",
+      "class": "behavior"
+    },
+    {
+      "id": "io/redirect-protect",
+      "script": "printf original > 'a b'; out='a b'; printf replacement > $out\n",
+      "argv": [],
+      "modes": {
+        "c": {
+          "diff": [
+            "stderr-text"
+          ],
+          "bash": {
+            "rc": 1,
+            "out": "",
+            "err": "flash-sh: line 1: $out: ambiguous redirect\n",
+            "files": {
+              "a b": [
+                "file",
+                "6f726967696e616c"
+              ]
+            }
+          },
+          "flash": {
+            "rc": 1,
+            "out": "",
+            "err": "flash-sh: line 1: ${out}: ambiguous redirect\n",
+            "files": {
+              "a b": [
+                "file",
+                "6f726967696e616c"
+              ]
+            }
+          }
+        }
+      },
+      "suite": "base",
+      "class": "stderr-text"
+    },
+    {
+      "id": "io/redirect-input",
+      "script": "printf abc > 'a b'; src='a b'; cat < $src\n",
+      "argv": [],
+      "modes": {
+        "c": {
+          "diff": [
+            "stderr-text"
+          ],
+          "bash": {
+            "rc": 1,
+            "out": "",
+            "err": "flash-sh: line 1: $src: ambiguous redirect\n",
+            "files": {
+              "a b": [
+                "file",
+                "616263"
+              ]
+            }
+          },
+          "flash": {
+            "rc": 1,
+            "out": "",
+            "err": "flash-sh: line 1: ${src}: ambiguous redirect\n",
+            "files": {
+              "a b": [
+                "file",
+                "616263"
+              ]
+            }
+          }
+        }
+      },
+      "suite": "base",
+      "class": "stderr-text"
+    },
+    {
+      "id": "io/append-multi",
+      "script": "p='one two'; printf abc >> $p\n",
+      "argv": [],
+      "modes": {
+        "c": {
+          "diff": [
+            "stderr-text"
+          ],
+          "bash": {
+            "rc": 1,
+            "out": "",
+            "err": "flash-sh: line 1: $p: ambiguous redirect\n",
+            "files": {}
+          },
+          "flash": {
+            "rc": 1,
+            "out": "",
+            "err": "flash-sh: line 1: ${p}: ambiguous redirect\n",
+            "files": {}
+          }
+        }
+      },
+      "suite": "base",
+      "class": "stderr-text"
+    },
+    {
+      "id": "tools/grep-leftmost",
+      "script": "printf 'aa\\n' | grep -Eo 'a|aa'\n",
+      "argv": [],
+      "modes": {
+        "c": {
+          "diff": [
+            "out"
+          ],
+          "bash": {
+            "rc": 0,
+            "out": "aa\n",
+            "err": "",
+            "files": {}
+          },
+          "flash": {
+            "rc": 0,
+            "out": "a\na\n",
+            "err": "",
+            "files": {}
+          }
+        }
+      },
+      "suite": "base",
+      "class": "behavior"
+    },
+    {
+      "id": "grep/invalid-context",
+      "script": "grep -Abad a </dev/null; echo $?; grep --max-count=x a </dev/null; echo $?\n",
+      "argv": [],
+      "modes": {
+        "c": {
+          "diff": [
+            "stderr-text"
+          ],
+          "bash": {
+            "rc": 0,
+            "out": "2\n2\n",
+            "err": "grep: bad: invalid context length argument\ngrep: invalid max count\n",
+            "files": {}
+          },
+          "flash": {
+            "rc": 0,
+            "out": "2\n2\n",
+            "err": "grep: bad: invalid context length argument\ngrep: invalid max count 'x'\n",
+            "files": {}
+          }
+        }
+      },
+      "suite": "base",
+      "class": "stderr-text"
+    },
+    {
+      "id": "sed/zero-invalid",
+      "script": "printf 'a\\nb\\n' | sed -n '0,2p'; echo $?; sed -n '0p' </dev/null; echo $?\n",
+      "argv": [],
+      "modes": {
+        "c": {
+          "diff": [
+            "stderr-text"
+          ],
+          "bash": {
+            "rc": 0,
+            "out": "1\n1\n",
+            "err": "sed: -e expression #1, char 4: invalid usage of line address 0\nsed: -e expression #1, char 2: invalid usage of line address 0\n",
+            "files": {}
+          },
+          "flash": {
+            "rc": 0,
+            "out": "1\n1\n",
+            "err": "sed: -e expression #1: invalid usage of line address 0\nsed: -e expression #1: invalid usage of line address 0\n",
+            "files": {}
+          }
+        }
+      },
+      "suite": "base",
+      "class": "stderr-text"
+    },
+    {
+      "id": "map/invalid-numbers",
+      "script": "for opt in -s -n -O -c; do mapfile \"$opt\" bad a </dev/null; echo $?; done; mapfile -c0 a </dev/null; echo $?\n",
+      "argv": [],
+      "modes": {
+        "c": {
+          "diff": [
+            "stderr-text"
+          ],
+          "bash": {
+            "rc": 0,
+            "out": "1\n1\n1\n1\n1\n",
+            "err": "flash-sh: line 1: mapfile: bad: invalid line count\nflash-sh: line 1: mapfile: bad: invalid line count\nflash-sh: line 1: mapfile: bad: invalid array origin\nflash-sh: line 1: mapfile: bad: invalid callback quantum\nflash-sh: line 1: mapfile: 0: invalid callback quantum\n",
+            "files": {}
+          },
+          "flash": {
+            "rc": 0,
+            "out": "1\n1\n1\n1\n1\n",
+            "err": "flash-sh: line 1: mapfile: bad: invalid argument for -s\nflash-sh: line 1: mapfile: bad: invalid argument for -n\nflash-sh: line 1: mapfile: bad: invalid argument for -O\nflash-sh: line 1: mapfile: bad: invalid argument for -c\nflash-sh: line 1: mapfile: 0: invalid argument for -c\n",
+            "files": {}
+          }
+        }
+      },
+      "suite": "base",
+      "class": "stderr-text"
+    },
+    {
+      "id": "map/invalid-flag",
+      "script": "mapfile -Q a </dev/null; echo $?; mapfile -d </dev/null; echo $?\n",
+      "argv": [],
+      "modes": {
+        "c": {
+          "diff": [
+            "stderr-text"
+          ],
+          "bash": {
+            "rc": 0,
+            "out": "2\n2\n",
+            "err": "flash-sh: line 1: mapfile: -Q: invalid option\nmapfile: usage: mapfile [-d delim] [-n count] [-O origin] [-s count] [-t] [-u fd] [-C callback] [-c quantum] [array]\nflash-sh: line 1: mapfile: -d: option requires an argument\nmapfile: usage: mapfile [-d delim] [-n count] [-O origin] [-s count] [-t] [-u fd] [-C callback] [-c quantum] [array]\n",
+            "files": {}
+          },
+          "flash": {
+            "rc": 0,
+            "out": "2\n2\n",
+            "err": "flash-sh: line 1: mapfile: -Q: invalid option\nflash-sh: line 1: mapfile: -d: option requires an argument\n",
+            "files": {}
+          }
+        }
+      },
+      "suite": "base",
+      "class": "stderr-text"
+    },
+    {
+      "id": "map/readonly",
+      "script": "readonly a=keep; mapfile -t a <<<new; echo \"$?:$a\"\n",
+      "argv": [],
+      "modes": {
+        "c": {
+          "diff": [
+            "stderr-text"
+          ],
+          "bash": {
+            "rc": 0,
+            "out": "1:keep\n",
+            "err": "flash-sh: line 1: a: readonly variable\n",
+            "files": {}
+          },
+          "flash": {
+            "rc": 0,
+            "out": "1:keep\n",
+            "err": "flash-sh: line 1: mapfile: a: readonly variable\n",
+            "files": {}
+          }
+        }
+      },
+      "suite": "base",
+      "class": "stderr-text"
+    },
+    {
+      "id": "wait/bare",
+      "script": "(exit 3) & p=$!; wait; echo $?; wait \"$p\"; echo $?\n",
+      "argv": [],
+      "modes": {
+        "c": {
+          "diff": [
+            "stderr-text"
+          ],
+          "bash": {
+            "rc": 0,
+            "out": "0\n127\n",
+            "err": "flash-sh: line 1: wait: pid 1710 is not a child of this shell\n",
+            "files": {}
+          },
+          "flash": {
+            "rc": 0,
+            "out": "0\n127\n",
+            "err": "flash-sh: line 1: wait: pid 4596000 is not a child of this shell\n",
+            "files": {}
+          }
+        }
+      },
+      "suite": "base",
+      "class": "stderr-text"
+    },
+    {
+      "id": "wait/invalid",
+      "script": "wait -p 'x-y'; echo $?; wait -Q; echo $?\n",
+      "argv": [],
+      "modes": {
+        "c": {
+          "diff": [
+            "stderr-text"
+          ],
+          "bash": {
+            "rc": 0,
+            "out": "1\n2\n",
+            "err": "flash-sh: line 1: wait: `x-y': not a valid identifier\nflash-sh: line 1: wait: -Q: invalid option\nwait: usage: wait [-fn] [-p var] [id ...]\n",
+            "files": {}
+          },
+          "flash": {
+            "rc": 0,
+            "out": "1\n2\n",
+            "err": "flash-sh: line 1: wait: 'x-y': not a valid identifier\nflash-sh: line 1: wait: -Q: invalid option\n",
+            "files": {}
+          }
+        }
+      },
+      "suite": "base",
+      "class": "stderr-text"
+    },
+    {
+      "id": "locals/global-readonly",
+      "script": "readonly v=outer; f(){ local v=local; declare -g v=next; echo \"$?:$v\"; }; f; echo \"$v\"\n",
+      "argv": [],
+      "modes": {
+        "c": {
+          "diff": [
+            "stderr-text"
+          ],
+          "bash": {
+            "rc": 0,
+            "out": "1:outer\nouter\n",
+            "err": "flash-sh: line 1: local: v: readonly variable\nflash-sh: line 1: declare: v: readonly variable\n",
+            "files": {}
+          },
+          "flash": {
+            "rc": 0,
+            "out": "1:outer\nouter\n",
+            "err": "flash-sh: line 1: v: readonly variable\nflash-sh: line 1: v: readonly variable\n",
+            "files": {}
+          }
+        }
+      },
+      "suite": "base",
+      "class": "stderr-text"
+    },
+    {
+      "id": "wait/subshell",
+      "script": "(sleep 0.08; exit 3) & p=$!; (wait \"$p\"; echo sub=$?); wait \"$p\"; echo main=$?\n",
+      "argv": [],
+      "modes": {
+        "c": {
+          "diff": [
+            "stderr-text"
+          ],
+          "bash": {
+            "rc": 0,
+            "out": "sub=127\nmain=3\n",
+            "err": "flash-sh: line 1: wait: pid 1961 is not a child of this shell\n",
+            "files": {}
+          },
+          "flash": {
+            "rc": 0,
+            "out": "sub=127\nmain=3\n",
+            "err": "flash-sh: line 1: wait: pid 4196000 is not a child of this shell\n",
+            "files": {}
+          }
+        }
+      },
+      "suite": "base",
+      "class": "stderr-text"
+    },
+    {
+      "id": "wait/clear",
+      "script": "(exit 3) & p=$!; wait \"$p\"; wait; wait \"$p\"; echo $?\n",
+      "argv": [],
+      "modes": {
+        "c": {
+          "diff": [
+            "stderr-text"
+          ],
+          "bash": {
+            "rc": 0,
+            "out": "127\n",
+            "err": "flash-sh: line 1: wait: pid 1960 is not a child of this shell\n",
+            "files": {}
+          },
+          "flash": {
+            "rc": 0,
+            "out": "127\n",
+            "err": "flash-sh: line 1: wait: pid 4176000 is not a child of this shell\n",
+            "files": {}
+          }
+        }
+      },
+      "suite": "base",
+      "class": "stderr-text"
+    },
+    {
+      "id": "wait/invalid-filter",
+      "script": "(sleep 0.08; exit 4) & p=$!; wait -n -p who 99999999 \"$p\"; rc=$?; [[ $p == \"$who\" ]]; echo \"$rc:$?\"\n",
+      "argv": [],
+      "modes": {
+        "c": {
+          "diff": [
+            "stderr-text"
+          ],
+          "bash": {
+            "rc": 0,
+            "out": "4:0\n",
+            "err": "flash-sh: line 1: wait: `99999999': not a pid or valid job spec\n",
+            "files": {}
+          },
+          "flash": {
+            "rc": 0,
+            "out": "4:0\n",
+            "err": "flash-sh: line 1: wait: '99999999': not a pid or valid job spec\n",
+            "files": {}
+          }
+        }
+      },
+      "suite": "base",
+      "class": "stderr-text"
+    },
+    {
+      "id": "refs/explicit-again",
+      "script": "a=(abc def); declare -n p='a[1]'; p[0]=no; echo BAD\n",
+      "argv": [],
+      "modes": {
+        "c": {
+          "diff": [
+            "stderr-text"
+          ],
+          "bash": {
+            "rc": 1,
+            "out": "",
+            "err": "flash-sh: line 1: `a[1]': not a valid identifier\n",
+            "files": {}
+          },
+          "flash": {
+            "rc": 1,
+            "out": "",
+            "err": "flash-sh: line 1: a[1]: bad array subscript\n",
+            "files": {}
+          }
+        }
+      },
+      "suite": "base",
+      "class": "stderr-text"
+    },
+    {
+      "id": "vars/readonly-read",
+      "script": "readonly a=old; b=prev; read -r a b <<< 'x y'; echo \"$?:$a:$b\"\n",
+      "argv": [],
+      "modes": {
+        "c": {
+          "diff": [
+            "out",
+            "stderr-text"
+          ],
+          "bash": {
+            "rc": 0,
+            "out": "2:old:prev\n",
+            "err": "flash-sh: line 1: a: readonly variable\n",
+            "files": {}
+          },
+          "flash": {
+            "rc": 0,
+            "out": "1:old:prev\n",
+            "err": "flash-sh: line 1: read: a: readonly variable\n",
+            "files": {}
+          }
+        }
+      },
+      "suite": "extended",
+      "class": "behavior"
+    },
+    {
+      "id": "redirect/array-many",
+      "script": "printf old > a; printf original > b; a=(a b); echo new > \"${a[@]}\"; echo \"rc=$?\"\n",
+      "argv": [],
+      "modes": {
+        "c": {
+          "diff": [
+            "stderr-text"
+          ],
+          "bash": {
+            "rc": 0,
+            "out": "rc=1\n",
+            "err": "flash-sh: line 1: \"${a[@]}\": ambiguous redirect\n",
+            "files": {
+              "a": [
+                "file",
+                "6f6c64"
+              ],
+              "b": [
+                "file",
+                "6f726967696e616c"
+              ]
+            }
+          },
+          "flash": {
+            "rc": 0,
+            "out": "rc=1\n",
+            "err": "flash-sh: line 1: \"${a}\": ambiguous redirect\n",
+            "files": {
+              "a": [
+                "file",
+                "6f6c64"
+              ],
+              "b": [
+                "file",
+                "6f726967696e616c"
+              ]
+            }
+          }
+        }
+      },
+      "suite": "extended",
+      "class": "stderr-text"
+    },
+    {
+      "id": "redirect/array-empty",
+      "script": "printf old > a; a=(); echo new > a\"${a[@]}\"; echo \"$?\"; echo new > \"${a[@]}\"; echo \"$?\"\n",
+      "argv": [],
+      "modes": {
+        "c": {
+          "diff": [
+            "stderr-text"
+          ],
+          "bash": {
+            "rc": 0,
+            "out": "0\n1\n",
+            "err": "flash-sh: line 1: \"${a[@]}\": ambiguous redirect\n",
+            "files": {
+              "a": [
+                "file",
+                "6e65770a"
+              ]
+            }
+          },
+          "flash": {
+            "rc": 0,
+            "out": "0\n1\n",
+            "err": "flash-sh: line 1: \"${a}\": ambiguous redirect\n",
+            "files": {
+              "a": [
+                "file",
+                "6e65770a"
+              ]
+            }
+          }
+        }
+      },
+      "suite": "extended",
+      "class": "stderr-text"
+    },
+    {
+      "id": "redirect/ambiguous-prefix",
+      "script": "v='one two'; printf old > one; echo new > out 2> $v; echo \"rc=$?\"\n",
+      "argv": [],
+      "modes": {
+        "c": {
+          "diff": [
+            "stderr-text"
+          ],
+          "bash": {
+            "rc": 0,
+            "out": "rc=1\n",
+            "err": "flash-sh: line 1: $v: ambiguous redirect\n",
+            "files": {
+              "one": [
+                "file",
+                "6f6c64"
+              ],
+              "out": [
+                "file",
+                ""
+              ]
+            }
+          },
+          "flash": {
+            "rc": 0,
+            "out": "rc=1\n",
+            "err": "flash-sh: line 1: ${v}: ambiguous redirect\n",
+            "files": {
+              "one": [
+                "file",
+                "6f6c64"
+              ],
+              "out": [
+                "file",
+                ""
+              ]
+            }
+          }
+        }
+      },
+      "suite": "extended",
+      "class": "stderr-text"
+    },
+    {
+      "id": "redirect/nonwhite-ifs",
+      "script": "printf old > a; IFS=:; f='a:b'; echo cleared > $f; echo \"rc=$?\"\n",
+      "argv": [],
+      "modes": {
+        "c": {
+          "diff": [
+            "stderr-text"
+          ],
+          "bash": {
+            "rc": 0,
+            "out": "rc=1\n",
+            "err": "flash-sh: line 1: $f: ambiguous redirect\n",
+            "files": {
+              "a": [
+                "file",
+                "6f6c64"
+              ]
+            }
+          },
+          "flash": {
+            "rc": 0,
+            "out": "rc=1\n",
+            "err": "flash-sh: line 1: ${f}: ambiguous redirect\n",
+            "files": {
+              "a": [
+                "file",
+                "6f6c64"
+              ]
+            }
+          }
+        }
+      },
+      "suite": "extended",
+      "class": "stderr-text"
+    },
+    {
+      "id": "reader/read-N-backslash",
+      "script": "printf 'a\\\\\\nbc\\\\d' | { IFS= read -N3 x; echo \"$?:<$x>\"; cat; }\n",
+      "argv": [],
+      "modes": {
+        "c": {
+          "diff": [
+            "out"
+          ],
+          "bash": {
+            "rc": 0,
+            "out": "0:<anb>\nc\\d",
+            "err": "",
+            "files": {}
+          },
+          "flash": {
+            "rc": 0,
+            "out": "0:<abc>\n\\d",
+            "err": "",
+            "files": {}
+          }
+        }
+      },
+      "suite": "extended",
+      "class": "behavior"
+    }
+  ]
+}

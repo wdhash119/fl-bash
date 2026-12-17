@@ -5,12 +5,10 @@ use std::path::{Path, PathBuf};
 
 pub const IS_WIN: bool = cfg!(windows);
 
-fn temp_dir_native() -> String {
-    std::env::temp_dir().to_string_lossy().trim_end_matches(['\\', '/']).to_string()
-}
-
 /// `/c/foo/bar` -> `C:\foo\bar`; `/tmp/x` -> `%TEMP%\x`; `/dev/null` -> `NUL`. Other strings unchanged.
-pub fn posix_to_native_w(s: &str, win: bool, tmp: &str) -> String {
+/// Tests can supply a fixed temp root. Only /tmp needs a system query, and a
+/// standby request can replace the environment before its first conversion.
+fn posix_to_native_w(s: &str, win: bool, tmp: Option<&str>) -> String {
     if !win {
         return s.to_string();
     }
@@ -24,6 +22,15 @@ pub fn posix_to_native_w(s: &str, win: bool, tmp: &str) -> String {
         return format!("{}:\\{}", drive, rest.replace('/', "\\"));
     }
     if s == "/tmp" || s.starts_with("/tmp/") {
+        let (temp, dir);
+        let tmp = match tmp {
+            Some(t) => t,
+            None => {
+                temp = std::env::temp_dir();
+                dir = temp.to_string_lossy();
+                dir.trim_end_matches(['\\', '/'])
+            }
+        };
         return format!("{}{}", tmp, s[4..].replace('/', "\\"));
     }
     s.to_string()
@@ -46,7 +53,7 @@ pub fn native_to_posix_w(s: &str, win: bool) -> String {
 }
 
 pub fn to_native(s: &str) -> String {
-    posix_to_native_w(s, IS_WIN, &if IS_WIN { temp_dir_native() } else { String::new() })
+    posix_to_native_w(s, IS_WIN, None)
 }
 
 pub fn to_posix(p: &Path) -> String {
@@ -73,14 +80,13 @@ pub fn resolve(cwd: &Path, s: &str) -> PathBuf {
 
 /// Convert command arguments for a native Windows program: only args that clearly
 /// are POSIX drive paths (or `--opt=/c/...`) are converted, everything else is passed as is.
-pub fn convert_arg_w(a: &str, win: bool, tmp: &str) -> String {
+fn convert_arg_w(a: &str, win: bool, tmp: Option<&str>) -> String {
     if !win {
         return a.to_string();
     }
     let looks = |s: &str| {
         let b = s.as_bytes();
         (b.len() >= 3 && b[0] == b'/' && b[1].is_ascii_alphabetic() && b[2] == b'/')
-            || (b.len() == 2 && b[0] == b'/' && b[1].is_ascii_alphabetic() && false)
             || s == "/dev/null"
             || s == "/tmp"
             || s.starts_with("/tmp/")
@@ -107,7 +113,7 @@ pub fn convert_arg(a: &str) -> String {
     if !IS_WIN {
         return a.to_string();
     }
-    convert_arg_w(a, true, &temp_dir_native())
+    convert_arg_w(a, true, None)
 }
 
 /// Logical path normalisation: removes `.` and resolves `..` textually (like `cd` without -P).
@@ -145,12 +151,13 @@ mod tests {
     use super::*;
     #[test]
     fn win_conv() {
-        assert_eq!(convert_arg_w("//c", true, "T"), "/c");
-        assert_eq!(convert_arg_w("//server/share", true, "T"), "//server/share");
-        let t = r"C:\Users\me\AppData\Local\Temp";
+        assert_eq!(convert_arg_w("//c", true, Some("T")), "/c");
+        assert_eq!(convert_arg_w("//server/share", true, Some("T")), "//server/share");
+        let tmp = r"C:\Users\me\AppData\Local\Temp";
+        let t = Some(tmp);
         assert_eq!(posix_to_native_w("/c/Users/x", true, t), r"C:\Users\x");
         assert_eq!(posix_to_native_w("/d", true, t), r"D:\");
-        assert_eq!(posix_to_native_w("/tmp/a/b", true, t), format!(r"{}\a\b", t));
+        assert_eq!(posix_to_native_w("/tmp/a/b", true, t), format!(r"{}\a\b", tmp));
         assert_eq!(posix_to_native_w("/dev/null", true, t), "NUL");
         assert_eq!(posix_to_native_w("src/main.rs", true, t), "src/main.rs");
         assert_eq!(native_to_posix_w(r"C:\Users\x", true), "/c/Users/x");
@@ -158,6 +165,8 @@ mod tests {
         assert_eq!(native_to_posix_w(r"\\?\D:\proj\a", true), "/d/proj/a");
         assert_eq!(convert_arg_w("/c/x/y", true, t), r"C:\x\y");
         assert_eq!(convert_arg_w("--out=/c/x", true, t), r"--out=C:\x");
+        assert_eq!(convert_arg_w("--out=/tmp/a", true, t), format!(r"--out={}\a", tmp));
+        assert_eq!(convert_arg_w("/tmp-other", true, t), "/tmp-other");
         assert_eq!(convert_arg_w("/?", true, t), "/?");
         assert_eq!(convert_arg_w("s/a/b/", true, t), "s/a/b/");
         assert_eq!(convert_arg_w("/c/x", false, t), "/c/x");
@@ -176,6 +185,7 @@ mod tests {
 // ------------------------------------------------------------------ cygpath (r4)
 
 /// `cygpath [-u|-w|-m|-a] PATH...` like Git for Windows: -u -> /c/x, -w -> C:\x, -m -> C:/x.
+#[inline(never)]
 pub fn cygpath(args: &[String], io: &crate::shell::Io) -> i32 {
     let mut mode = 'u';
     let mut abs = false;
@@ -220,7 +230,6 @@ pub fn cygpath(args: &[String], io: &crate::shell::Io) -> i32 {
         io.err("cygpath: no path given\n");
         return 1;
     }
-    let tmp = std::env::temp_dir().to_string_lossy().trim_end_matches(['\\', '/']).to_string();
     let mut out = String::new();
     for p in paths {
         let mut p = p;
@@ -228,7 +237,7 @@ pub fn cygpath(args: &[String], io: &crate::shell::Io) -> i32 {
             let cwd = std::env::current_dir().unwrap_or_default();
             p = resolve(&cwd, &p).to_string_lossy().to_string();
         }
-        let native = posix_to_native_w(&p, true, &tmp);
+        let native = posix_to_native_w(&p, true, None);
         let r = match mode {
             'w' => native.replace('/', "\\"),
             'm' => native.replace('\\', "/"),
@@ -245,8 +254,4 @@ pub fn cygpath(args: &[String], io: &crate::shell::Io) -> i32 {
     }
     io.out(&out);
     0
-}
-
-pub fn cygpath_main(args: Vec<String>) -> i32 {
-    cygpath(&args, &crate::shell::Io::from_std())
 }

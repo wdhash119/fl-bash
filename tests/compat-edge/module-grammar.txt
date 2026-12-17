@@ -1,0 +1,32 @@
+# Grammar: heredoc physical/logical lines and extglob option scope.
+### parallel-grammar/heredoc-tab-after-continued-line
+cat <<-EOF_DOC | od -An -tx1
+	a\
+	b
+	EOF_DOC
+### parallel-grammar/heredoc-tab-in-command-substitution
+x=$(cat <<-EOF_DOC
+	a\
+	b
+	EOF_DOC
+); printf '%s' "$x" | od -An -tx1
+### parallel-grammar/heredoc-tab-without-continuation-control
+cat <<-EOF_DOC | od -An -tx1
+	a
+	b
+	EOF_DOC
+### parallel-grammar/heredoc-tab-quoted-delimiter-control
+cat <<-'EOF_DOC' | od -An -tx1
+	a\
+	b
+	EOF_DOC
+### parallel-grammar/extglob-off-prefix
+shopt -u extglob; v=one; printf '[%s]\n' "${v##@(one|two)}"
+### parallel-grammar/extglob-off-suffix
+shopt -u extglob; v=one; printf '[%s]\n' "${v%%@(one|two)}"
+### parallel-grammar/extglob-off-replacement
+shopt -u extglob; v=one; printf '[%s]\n' "${v//@(one|two)/X}"
+### parallel-grammar/extglob-on-prefix-control
+shopt -s extglob; v=one; printf '[%s]\n' "${v##@(one|two)}"
+### parallel-grammar/extglob-off-conditional-control
+shopt -u extglob; v=one; if [[ $v == @(one|two) ]]; then printf 'match\n'; else printf 'no\n'; fi

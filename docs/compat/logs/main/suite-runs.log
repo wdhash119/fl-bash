@@ -1,0 +1,70 @@
+================ META ================
+release: v1.0.9 (commit 7d5dce361ccbd65971504a278f948aff64c72204, GitHub Release 1.0.9（正式版）)
+audit+perf commit: b0fb06acff175b6d1234593f8b55e68e61fad725
+stream+diff commit: 0da5240e63f9e3af160ea429e9abe584bbba5dac
+flash-sh Dist (BUILD_STD=1): 1986560 bytes  sha256=a4dda5a7168062a3f6d5af7ae7282ea3ce3dd81488d7d7d38decd613818aee91 (dist1 == dist2 reproducible)
+flash-sh Stable GNU Release: 2473472 bytes
+flash-sh Stable MSVC (CI)  : 2344448 bytes
+reference bash             : GNU bash, version 5.3.15(1)-release (x86_64-pc-cygwin)
+main CI (7d5dce3)          : https://github.com/LarryE135/fl-bash/actions/runs/49974162440 (Linux + Windows success)
+
+================ COMPAT-EDGE --suite all (908 IDs, 2680 runs) ================
+file: 886 tests, 8 differences (8 behavior, 0 stderr-presence), 24 stderr-text only
+c: 886 tests, 9 differences (9 behavior, 0 stderr-presence), 24 stderr-text only
+standby: 886 tests, 9 differences (9 behavior, 0 stderr-presence), 24 stderr-text only
+cli: 22 tests, 2 differences (1 behavior, 1 stderr-presence), 6 stderr-text only
+all (dedup): {'total': 908, 'exact': 867, 'stderr-text': 30, 'stderr-presence': 1, 'behavior': 10} (0 regressions; 7 stderr-text -> exact)
+Dist vs Stable parity: 908/908 identical (0 regressions)
+
+================ COMPAT-EDGE --suite all --modes c --no-inproc (886 runs) ================
+c: 886 tests, 9 differences, 24 stderr-text only (exact 846 -> 853, 0 regressions vs baseline)
+
+================ REGRESSION & AUDIT REPLAY SUITES ================
+cargo test --release : 77/77 passed (48 unit + 29 compat_regressions; incl. v109_audit_regressions + 510-case DP-oracle diff)
+standby.py           : 5/5 passed
+jq/run.py            : 181/181 passed
+wintest.py           : 30/30 passed (local + Windows CI 30/30)
+process/run.sh       : 17/17 passed (Linux CI)
+conformance (Win)    : 460/490 local (new_fail: 0) · 462/490 Windows CI (94.3%)
+conformance (Lin)    : 485/490 Linux CI (99.0%)
+unpacked MCP test    : 38/38 passed (--check verified + test/mcp.mjs 38/38)
+audit-v1.0.9 replay  : compat-applets all fixed 100% (56/72), compat-shell fa01..fa20 40/40, repro in-scope 22/22, root in-scope 40/40, worst-case diff -u reconstruction 4/4
+
+================ PAIRED A/B: CORE HOTPATHS & WEAK SIDES (pre-audit v1.0.9 Dist vs release v1.0.9 Dist) ================
+workload             | pre-audit ms  release ms     dt%  speedup | pre-audit M  release M
+-----------------------------------------------------------------------------------------
+arith_loop           |        27.00       26.17   -3.1%    1.03x |        0.7M       0.7M
+echo_printf          |        54.34       54.55   +0.4%    1.00x |        0.7M       0.7M
+string_ops           |        70.02       62.08  -11.3%    1.13x |        0.7M       0.7M
+func_calls           |        48.50       44.50   -8.2%    1.09x |        0.7M       0.7M
+replace_star_2k      |      1972.49       20.55  -99.0%   95.97x |        1.2M       1.2M
+replace_lit_16k      |       869.68       29.71  -96.6%   29.27x |        2.4M       2.4M
+extglob_parse_8k     |      1020.36       35.06  -96.6%   29.10x |        5.6M       5.5M
+trim_star_16k        |       383.16       34.48  -91.0%   11.11x |        4.7M       4.7M
+cond_regex_5k        |       151.56       46.63  -69.2%    3.25x |        0.9M       0.8M
+big_len_64k_2k       |       179.00       97.91  -45.3%    1.83x |       19.4M      19.0M
+cond_pat_short_20k   |        52.67       45.32  -14.0%    1.16x |        0.7M       0.7M
+diff_perm_20k        |      3354.15       67.91  -98.0%   49.39x |        6.7M       6.6M
+diff_bswap_20k       |       504.38       33.11  -93.4%   15.23x |        5.6M       5.6M
+diff_repeat_50k      |       943.60       73.23  -92.2%   12.89x |       10.1M      10.1M
+diff_q_stdin_50m     |        52.24       50.92   -2.5%    1.03x |      100.0M       0.9M
+diff_q_i_10m         |        99.48       68.00  -31.6%    1.46x |       56.7M       0.8M
+grep_singlechar_10m  |       144.86       13.66  -90.6%   10.60x |        1.0M       2.0M
+sort_f_400k          |       385.41      113.05  -70.7%    3.41x |       60.7M      31.9M
+grep_ere_c_50m       |        62.98       18.83  -70.1%    3.34x |        1.3M       3.7M
+sort_k2_400k         |       196.45       63.04  -67.9%    3.12x |       40.9M      31.9M
+cmp_50m              |       103.22       36.07  -65.1%    2.86x |        0.7M       1.0M
+sort_2key_400k       |       243.22      131.64  -45.9%    1.85x |       53.1M      54.6M
+sort_m_16f           |       132.92       77.22  -41.9%    1.72x |       26.0M      19.8M
+grep_lit_c_50m       |        22.15       17.58  -20.6%    1.26x |        1.0M       3.1M
+
+================ WAVE-1 STREAMING & LINEAR DIFF A/B vs v1.0.8 DIST (0da5240) ================
+diff_50k_500ed       |    308.78 ms ->  29.81 ms (-90.3%) |  1559.07M ->  14.20M (109.8x RAM)
+diff_q_50k_500ed     |    302.58 ms ->  15.78 ms (-94.8%) |  1559.06M ->   0.84M (1865.0x RAM)
+diff_5k_alldiff      |    764.77 ms ->  16.61 ms (-97.8%) |  1541.11M ->   4.01M (384.5x RAM)
+uniq_128M            |    317.10 ms -> 116.11 ms (-63.4%) |   541.80M ->   0.84M (648.1x RAM)
+join_32M             |   1015.55 ms -> 164.02 ms (-83.8%) |   350.69M ->   0.90M (388.6x RAM)
+fold_w80_128M        |    304.45 ms -> 102.97 ms (-66.2%) |   129.08M ->   0.84M (153.7x RAM)
+tail_n100_128M       |     39.24 ms ->  13.94 ms (-64.5%) |   129.06M ->   1.15M (112.4x RAM)
+sort_n_500k          |    117.48 ms ->  51.91 ms (-55.8%) |    27.91M ->  28.13M (1.0x RAM)
+cut_100k_C           |     32.52 ms ->  17.13 ms (-47.3%) |     0.8M  ->   0.8M

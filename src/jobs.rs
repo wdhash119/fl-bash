@@ -16,7 +16,7 @@ static NEXT_ID: AtomicU32 = AtomicU32::new(0);
 /// Shell-side id for thread jobs and subshells ($BASHPID). Starts above the usual PID range.
 pub fn synthetic_id() -> u32 {
     let base = 4_000_000 + (std::process::id() % 1000) * 1000;
-    base + NEXT_ID.fetch_add(1, Ordering::SeqCst) % 1000
+    base + NEXT_ID.fetch_add(1, Ordering::Relaxed) % 1_000_000_000
 }
 
 #[derive(Default)]
@@ -65,6 +65,8 @@ pub fn unnote_child(pid: u32) {
 }
 
 pub enum Kind {
+    // Read-only job metadata visible to `jobs` in a pipeline or $(...).
+    Inherited,
     Thread(Option<std::thread::JoinHandle<i32>>),
     Child(std::process::Child),
 }
@@ -86,6 +88,7 @@ impl Entry {
         }
         let sig = self.ctl.cancel.load(Ordering::SeqCst);
         match &mut self.kind {
+            Kind::Inherited => {}
             Kind::Thread(h) => {
                 if h.as_ref().map_or(true, |h| h.is_finished()) {
                     let st = h.take().map(|h| h.join().unwrap_or(1)).unwrap_or(0);
@@ -108,6 +111,7 @@ impl Entry {
         }
         let sig = self.ctl.cancel.load(Ordering::SeqCst);
         let st = match &mut self.kind {
+            Kind::Inherited => return 127,
             Kind::Thread(h) => {
                 let st = h.take().map(|h| h.join().unwrap_or(1)).unwrap_or(0);
                 let sig = self.ctl.cancel.load(Ordering::SeqCst).max(sig);
@@ -131,10 +135,59 @@ impl Entry {
 #[derive(Default)]
 pub struct Table {
     pub list: Vec<Entry>,
+    // Only PID and status survive a wait, never handles, commands or controls.
+    done: Vec<(u32, i32)>,
+}
+
+// A cloned shell (substitution, pipeline or background job) has no children
+// of its own yet. It must never join or consume a parent's job.
+impl Clone for Table {
+    fn clone(&self) -> Self { Self::default() }
 }
 
 impl Table {
+    pub fn inherit(&mut self, parent: &Self) {
+        self.list.extend(parent.list.iter().map(|e| Entry {
+            num: e.num, pid: e.pid, kind: Kind::Inherited,
+            ctl: e.ctl.clone(), cmd: e.cmd.clone(), status: e.status,
+        }));
+    }
+
+    // A view never contains live children. Discard it before starting or
+    // waiting for this shell's own jobs, so a parent handle cannot be consumed.
+    pub fn own_jobs(&mut self) {
+        if self.list.first().is_some_and(|e| matches!(e.kind, Kind::Inherited)) {
+            self.list.clear();
+        }
+    }
+
+    pub fn reap(&mut self, i: usize) -> (u32, i32) {
+        let mut entry = self.list.remove(i);
+        let result = (entry.pid, entry.finish());
+        if matches!(entry.kind, Kind::Inherited) { return result; }
+        if self.done.len() == 4096 { self.done.remove(0); }
+        self.done.push(result);
+        result
+    }
+
+    pub fn completed(&self, spec: &str) -> Option<(u32, i32)> {
+        let pid = spec.parse::<u32>().ok()?;
+        self.done.iter().rev().find(|e| e.0 == pid).copied()
+    }
+
+    pub fn forget(&mut self, pid: u32) {
+        self.done.retain(|e| e.0 != pid);
+    }
+
+    pub fn wait_all(&mut self) {
+        for mut job in self.list.drain(..) { job.finish(); }
+        self.done.clear();
+    }
+
     pub fn add(&mut self, pid: u32, kind: Kind, ctl: Arc<JobCtl>, cmd: String) -> usize {
+        self.own_jobs();
+        // Process IDs can be reused after the OS child has been reaped.
+        if matches!(kind, Kind::Child(_)) { self.done.retain(|e| e.0 != pid); }
         let num = self.list.iter().map(|e| e.num).max().unwrap_or(0) + 1;
         self.list.push(Entry { num, pid, kind, ctl, cmd, status: None });
         num
@@ -216,6 +269,7 @@ pub fn signal_pgid(pgid: u32, sig: i32) -> bool {
 /// Signal a job: a child process directly, a thread job through its control block.
 pub fn signal_entry(e: &Entry, sig: i32) -> bool {
     match &e.kind {
+        Kind::Inherited => false,
         Kind::Child(c) => {
             if e.status.is_some() {
                 return false;
@@ -281,13 +335,24 @@ fn part_src(p: &WordPart, out: &mut String) {
             out.push('"');
         }
         WordPart::Param(pe) => {
-            out.push_str("${");
-            out.push_str(&pe.name);
-            out.push('}');
+            if matches!(pe.sub, Subscript::None) && matches!(pe.op, ParamOp::Plain) {
+                out.push('$');
+                out.push_str(&pe.name);
+            } else {
+                out.push_str("${");
+                out.push_str(&pe.name);
+                out.push('}');
+            }
         }
         WordPart::CmdSub(_) => out.push_str("$(...)"),
         WordPart::ProcSub(_, r) => out.push_str(if *r { "<(...)" } else { ">(...)" }),
-        WordPart::Arith(_) => out.push_str("$((...))"),
+        WordPart::Arith(w) => {
+            out.push_str("$((");
+            for x in &w.parts {
+                part_src(x, out);
+            }
+            out.push_str("))");
+        }
         WordPart::Tilde(u) => {
             out.push('~');
             out.push_str(u);
@@ -303,21 +368,48 @@ pub fn word_src(w: &Word) -> String {
     s
 }
 
+fn assign_src(a: &Assign) -> String {
+    let mut s = a.name.clone();
+    if let Some(ref idx) = a.index {
+        s.push('[');
+        s.push_str(&word_src(idx));
+        s.push(']');
+    }
+    if a.append {
+        s.push('+');
+    }
+    s.push('=');
+    match &a.value {
+        AssignValue::Scalar(w) => s.push_str(&word_src(w)),
+        AssignValue::Array(ws) => {
+            s.push('(');
+            for (i, w) in ws.iter().enumerate() {
+                if i > 0 { s.push(' '); }
+                s.push_str(&word_src(w));
+            }
+            s.push(')');
+        }
+    }
+    s
+}
+
+pub fn simple_cmd_src(sc: &SimpleCmd) -> String {
+    let mut v: Vec<String> = sc.assigns.iter().map(assign_src).collect();
+    v.extend(sc.words.iter().map(word_src));
+    v.join(" ")
+}
+
 pub fn command_src(c: &Command) -> String {
     match c {
-        Command::Simple(sc) => {
-            let mut v: Vec<String> = sc.assigns.iter().map(|a| format!("{}=...", a.name)).collect();
-            v.extend(sc.words.iter().map(word_src));
-            v.join(" ")
-        }
+        Command::Simple(sc) => simple_cmd_src(sc),
         Command::Compound(..) => "{ ... }".into(),
-        Command::FuncDef(n, _) => format!("{} () {{ ... }}", n),
+        Command::FuncDef(n, _, src) => format!("{} () {}", n, src),
     }
 }
 
 pub fn andor_src(ao: &AndOr) -> String {
     let pl = |p: &Pipeline| {
-        let s: Vec<String> = p.cmds.iter().map(command_src).collect();
+        let s: Vec<String> = p.cmds.iter().map(|c| command_src(c)).collect();
         format!("{}{}", if p.negate { "! " } else { "" }, s.join(" | "))
     };
     let mut s = pl(&ao.first);

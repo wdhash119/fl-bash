@@ -1,0 +1,327 @@
+================ META ================
+=== VERSION & SHA256 ===
+flash-sh 1.0.5 (bash-compatible subset)
+1c960fe08ef0d73b690feba18beded6b2fa7413e94c0829d7a771bdcd09cc85b  flash-sh.exe
+GNU bash, version 5.3.15(1)-release (x86_64-pc-cygwin)
+
+================ COMPAT-EDGE --suite all (708 IDs, 2084 runs) ================
+file words/unicode out
+file scope/alias-parse rc,out,stderr-presence
+file grammar/parse-incremental files,stderr-text
+file io/read-raw-crlf out
+file test/regex-longest out
+file io/read-timeout-subst out
+file tools/grep-leftmost out
+file vars/readonly-read out,stderr-text
+file: 688 tests, 8 differences, 25 stderr-text only
+c words/unicode out
+c scope/alias-parse rc,out,stderr-presence
+c grammar/parse-incremental files,stderr-text
+c io/read-raw-crlf out
+c test/regex-longest out
+c io/read-timeout-subst out
+c tools/grep-leftmost out
+c vars/readonly-read out,stderr-text
+c reader/read-N-backslash out
+c: 688 tests, 9 differences, 25 stderr-text only
+standby words/unicode out
+standby scope/alias-parse rc,out,stderr-presence
+standby grammar/parse-incremental files,stderr-text
+standby io/read-raw-crlf out
+standby test/regex-longest out
+standby io/read-timeout-subst out
+standby tools/grep-leftmost out
+standby vars/readonly-read out,stderr-text
+standby reader/read-N-backslash out
+standby: 688 tests, 9 differences, 25 stderr-text only
+cli cli/stdin-read out
+cli parse/noexec-heredoc stderr-presence
+cli: 20 tests, 2 differences, 6 stderr-text only
+
+================ COMPAT-EDGE --suite all --modes c --no-inproc (688 runs) ================
+c words/unicode out
+c scope/alias-parse rc,out,stderr-presence
+c grammar/parse-incremental files,stderr-text
+c io/read-raw-crlf out
+c test/regex-longest out
+c io/read-timeout-subst out
+c tools/grep-leftmost out
+c vars/readonly-read out,stderr-text
+c reader/read-N-backslash out
+c: 688 tests, 9 differences, 25 stderr-text only
+
+================ STANDBY PROTOCOL (5/5) ================
+{"env-cwd": true, "empty-stdin": true, "streams-exit": true, "long-frame": true, "timeout": true}
+
+================ BUILT-IN JQ (181/181) ================
+jq: 181/181 passed (compared with expected.json)
+
+================ WINDOWS SPECIAL TESTS (30/30) ================
+PASS path-cd-posix-drive
+PASS path-cd-native
+PASS path-test-f-posix
+PASS path-home-pwd-posix
+PASS path-native-arg-conversion
+PASS path-roundtrip
+PASS path-tmp-mapping
+PASS path-dev-null
+PASS pathext-cmd
+PASS pathext-bat-exitcode
+PASS pathext-command-v
+PASS native-exe-in-path
+PASS job-timeout-124
+PASS job-timeout-tree-killed
+PASS job-timeout-nested-shell
+PASS job-kill-on-close
+PASS ctrl-break-exit-130
+PASS ctrl-break-tree-killed
+PASS ctrl-c-exit-130
+PASS ctrl-c-tree-killed
+PASS shebang-script
+PASS crlf-script-file
+PASS utf8-names-and-content
+PASS big-pipe
+PASS native-output-pipe
+PASS streams-and-exit
+PASS not-found-127
+PASS child-cwd
+PASS child-env-temp-assign
+PASS git-from-path
+
+windows tests: 30/30 passed
+
+================ CONFORMANCE vs GIT BASH (460/490) ================
+FAIL b2-md5
+  bash  rc=0 out='900150983cd24fb0d6963f7d28e17f72 *-\n'
+  flash rc=0 out='900150983cd24fb0d6963f7d28e17f72  -\n' err=''
+FAIL sums-check
+  bash  rc=0 out='900150983cd24fb0d6963f7d28e17f72 *a\nb1946ac92492d2347c6235b4d2611184 *b\nba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad *a\n5891b5b522d5df086d0ff0b110fbd9d21bb4fc7163af34d08286a2e846f6be03 *-\na: OK\nb: OK\na: OK\nb: FAILED\nrc=1\nb: FAILED\nrc=1\nMD5 (a) = 900150983cd24fb0d6963f7d28e17f72\n'
+  flash rc=0 out='900150983cd24fb0d6963f7d28e17f72  a\nb1946ac92492d2347c6235b4d2611184  b\nba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad  a\n5891b5b522d5df086d0ff0b110fbd9d21bb4fc7163af34d08286a2e846f6be03  -\na: OK\nb: OK\na: OK\nb: FAILED\nrc=1\nb: FAILED\nrc=1\nMD5 (a) = 900150983cd24fb0d6963f7d28e17f72\n' err=''
+FAIL arith-nounset-127
+  bash  rc=0 out='<TMPDIR>\\case.sh: line 1: zz: unbound variable\n[1]\n'
+  flash rc=0 out='<TMPDIR>\\case.sh: line 1: zz: unbound variable\n[1]\n' err=''
+FAIL arith-error-messages
+  bash  rc=0 out='<TMPDIR>\\case.sh: line 1: 1/0: division by 0 (error token is "0")\n<TMPDIR>\\case.sh: line 1: 1 / 0 + 2: division by 0 (error token is "0 + 2")\n<TMPDIR>\\case.sh: line 1: 1+: arithmetic syntax error: operand expected (error token is "+")\n<TMPDIR>\\case.sh: line 1: 1 2: arithmetic syntax error in expression (error token is "2")\n<TMPDIR>\\case.sh: line 1: 08: value too great for base (error token is "08")\n<TMPDIR>\\case.sh: line 1: 1+08: value too great for base (error token is "08")\n<TMPDIR>\\case.sh: line 1: 2#3: value too great for base (error token is "2#3")\n<TMPDIR>\\case.sh: line 1: 65#1: invalid arithmetic base (error token is "65#1")\n<TMPDIR>\\case.sh: line 1: 2#: invalid integer constant (error token is "2#")\n<TMPDIR>\\case.sh: line 1: 0x1#2: invalid number (error token is "0x1#2")\n<TMPDIR>\\case.sh: line 1: 1 @ 2: arithmetic syntax error: invalid arithmetic operator (error token is "@ 2")\n<TMPDIR>\\case.sh: line 1: 1=2: attempted assignment to non-variable (error token is "=2")\n<TMPDIR>\\case.sh: line 1: 1 ? : expression expected (error token is "? ")\n<TMPDIR>\\case.sh: line 1: 1 ? 2: `:\' expected for conditional expression (error token is "2")\n<TMPDIR>\\case.sh: line 1: x= : arithmetic syntax error: operand expected (error token is "= ")\n<TMPDIR>\\case.sh: line 1: ++: arithmetic syntax error: operand expected (error token is "+")\n<TMPDIR>\\case.sh: line 1: 2**-1+3: exponent less than 0 (error token is "+3")\n<TMPDIR>\\case.sh: line 1: 1 + (2/0)+1: division by 0 (error token is "0)+1")\n<TMPDIR>\\case.sh: line 1: 1+: arithmetic syntax error: operand expected (error token is "+")\n<TMPDIR>\\case.sh: line 1: a [1]: arithmetic syntax error: invalid arithmetic operator (error token is "[1]")\n'
+  flash rc=0 out='<TMPDIR>\\case.sh: line 1: 1/0: division by 0 (error token is "0")\n<TMPDIR>\\case.sh: line 1: 1 / 0 + 2: division by 0 (error token is "0 + 2")\n<TMPDIR>\\case.sh: line 1: 1+: syntax error: operand expected (error token is "+")\n<TMPDIR>\\case.sh: line 1: 1 2: syntax error in expression (error token is "2")\n<TMPDIR>\\case.sh: line 1: 08: value too great for base (error token is "08")\n<TMPDIR>\\case.sh: line 1: 1+08: value too great for base (error token is "08")\n<TMPDIR>\\case.sh: line 1: 2#3: value too great for base (error token is "2#3")\n<TMPDIR>\\case.sh: line 1: 65#1: invalid arithmetic base (error token is "65#1")\n<TMPDIR>\\case.sh: line 1: 2#: invalid integer constant (error token is "2#")\n<TMPDIR>\\case.sh: line 1: 0x1#2: invalid number (error token is "0x1#2")\n<TMPDIR>\\case.sh: line 1: 1 @ 2: syntax error: invalid arithmetic operator (error token is "@ 2")\n<TMPDIR>\\case.sh: line 1: 1=2: attempted assignment to non-variable (error token is "=2")\n<TMPDIR>\\case.sh: line 1: 1 ? : expression expected (error token is "? ")\n<TMPDIR>\\case.sh: line 1: 1 ? 2: `:\' expected for conditional expression (error token is "2")\n<TMPDIR>\\case.sh: line 1: x= : syntax error: operand expected (error token is "= ")\n<TMPDIR>\\case.sh: line 1: ++: syntax error: operand expected (error token is "+")\n<TMPDIR>\\case.sh: line 1: 2**-1+3: exponent less than 0 (error token is "+3")\n<TMPDIR>\\case.sh: line 1: 1 + (2/0)+1: division by 0 (error token is "0)+1")\n<TMPDIR>\\case.sh: line 1: 1+: syntax error: operand expected (error token is "+")\n<TMPDIR>\\case.sh: line 1: a [1]: syntax error: invalid arithmetic operator (error token is "[1]")\n' err=''
+FAIL arith-error-prefixes
+  bash  rc=0 out='<TMPDIR>\\case.sh: line 1: ((: 1/0 : division by 0 (error token is "0 ")\n1\n<TMPDIR>\\case.sh: line 1: let: x=1+: arithmetic syntax error: operand expected (error token is "+")\n1\n<TMPDIR>\\case.sh: line 1: [[: 1+: arithmetic syntax error: operand expected (error token is "+")\n1\n<TMPDIR>\\case.sh: line 1: ((: i<1/0: division by 0 (error token is "0")\n1\n'
+  flash rc=0 out='<TMPDIR>\\case.sh: line 1: ((: 1/0 : division by 0 (error token is "0 ")\n1\n<TMPDIR>\\case.sh: line 1: let: x=1+: syntax error: operand expected (error token is "+")\n1\n<TMPDIR>\\case.sh: line 1: [[: 1+: syntax error: operand expected (error token is "+")\n1\n<TMPDIR>\\case.sh: line 1: ((: i<1/0: division by 0 (error token is "0")\n1\n' err=''
+FAIL arith-int-assign-fatal
+  bash  rc=0 out='<TMPDIR>\\case.sh: line 1: 1/0: division by 0 (error token is "0")\nrc=0\n<TMPDIR>\\case.sh: line 1: declare: 5/0: division by 0 (error token is "0")\nrc=0\n<TMPDIR>\\case.sh: line 1: 1/0: division by 0 (error token is "0")\nrc=0\n<TMPDIR>\\case.sh: line 1: local: 5/0: division by 0 (error token is "0")\nrc=0\n'
+  flash rc=0 out='<TMPDIR>\\case.sh: line 1: 1/0: division by 0 (error token is "0")\nrc=0\n<TMPDIR>\\case.sh: line 1: declare: 5/0: division by 0 (error token is "0")\nrc=0\n<TMPDIR>\\case.sh: line 1: 1/0: division by 0 (error token is "0")\nrc=0\n<TMPDIR>\\case.sh: line 1: local: 5/0: division by 0 (error token is "0")\nrc=0\n' err=''
+FAIL p3-defer-external-child-pipe
+  bash  rc=0 out='child=2\n13\n4\n5\n'
+  flash rc=0 out='12\n3\n4\n5\n' err='<TMPDIR>\\case.sh: line 1: /bin/sh: No such file or directory\n'
+FAIL p3-defer-file-break-head
+  bash  rc=0 out='23457\nx=23458\nc=3\n124\n'
+  flash rc=0 out='23457\nx=23458\n123\n' err='<TMPDIR>\\case.sh: line 3: /bin/sh: No such file or directory\n'
+FAIL p3-defer-crlf-lines
+  bash  rc=0 out='2\n2\n'
+  flash rc=0 out='1\n1\n' err=''
+FAIL p4-defer-test-t-and-p
+  bash  rc=0 out='notty\npipe\n12\n'
+  flash rc=0 out='notty\nnopipe\n12\n' err=''
+FAIL p4-defer-external-sh-read-pipe
+  bash  rc=0 out='sh=2\n45\n136\n'
+  flash rc=0 out='34\n125\n6\n' err='<TMPDIR>\\case.sh: line 1: /bin/sh: No such file or directory\n'
+FAIL p4-defer-external-sh-read-heredoc
+  bash  rc=0 out='sh=l2\nl1l3\nl4\n'
+  flash rc=0 out='l1l2\nl3\nl4\n' err='<TMPDIR>\\case.sh: line 1: /bin/sh: No such file or directory\n'
+FAIL p4-defer-external-head-file
+  bash  rc=0 out='2\n3\n5\n1|4|6\n'
+  flash rc=0 out='3\n1|2|4\n' err='<TMPDIR>\\case.sh: line 2: /usr/bin/head: No such file or directory\n'
+FAIL p4-defer-external-cat-pipe-midstream
+  bash  rc=0 out='3\n4\n5\n6\n7\n8\n9\n12[]rc=1\n'
+  flash rc=0 out='12[3]rc=0\n' err='<TMPDIR>\\case.sh: line 1: /bin/cat: No such file or directory\n'
+FAIL p4-defer-applets-consume-rest
+  bash  rc=0 out='2\n3\n4\n[sort -n] a=1 b=[] rc=1\nc\nd\ne\n[tr 0-9 a-j] a=1 b=[] rc=1\n2\n3\n4\n[sed s/1/X/] a=1 b=[] rc=1\n5\n[grep 5] a=1 b=[] rc=1\n2\n3\n4\n[cut -c1] a=1 b=[] rc=1\n2\n3\n4\n[uniq] a=1 b=[] rc=1\n6\n5\n4\n[tac] a=1 b=[] rc=1\n1\t2\n2\t3\n3\t4\n[nl -ba] a=1 b=[] rc=1\nMgozCjQKNQo2Cg==\n[base64] a=1 b=[] rc=1\n2,3,4,5,6\n[paste -sd,] a=1 b=[] rc=1\n2\n3\n4\n[fold -w2] a=1 b=[] rc=1\n5\n6\n[tail -n 2] a=1 b=[] rc=1\n10\n[wc -c] a=1 b=[] rc=1\n23456\n[xargs echo] a=1 b=[] rc=1\n2\n3\n4\n[tee /dev/null] a=1 b=[] rc=1\n2\n3\n4\n[awk {print}] a=1 b=[] rc=1\n[jq -c .] a=1 b=[2] rc=0\n'
+  flash rc=0 out='2\n3\n4\n[sort -n] a=1 b=[] rc=1\nc\nd\ne\n[tr 0-9 a-j] a=1 b=[] rc=1\n2\n3\n4\n[sed s/1/X/] a=1 b=[] rc=1\n5\n[grep 5] a=1 b=[] rc=1\n2\n3\n4\n[cut -c1] a=1 b=[] rc=1\n2\n3\n4\n[uniq] a=1 b=[] rc=1\n6\n5\n4\n[tac] a=1 b=[] rc=1\n1\t2\n2\t3\n3\t4\n[nl -ba] a=1 b=[] rc=1\nMgozCjQKNQo2Cg==\n[base64] a=1 b=[] rc=1\n2,3,4,5,6\n[paste -sd,] a=1 b=[] rc=1\n2\n3\n4\n[fold -w2] a=1 b=[] rc=1\n5\n6\n[tail -n 2] a=1 b=[] rc=1\n10\n[wc -c] a=1 b=[] rc=1\n23456\n[xargs echo] a=1 b=[] rc=1\n2\n3\n4\n[tee /dev/null] a=1 b=[] rc=1\n2\n3\n4\n[awk {print}] a=1 b=[] rc=1\n2\n3\n4\n[jq -c .] a=1 b=[] rc=1\n' err=''
+FAIL p4-defer-background-file-fd
+  bash  rc=0 out='bg=2\n1 3\nsh=4\nc=5\n'
+  flash rc=0 out='bg=2\n1 3\nc=4\n' err='<TMPDIR>\\case.sh: line 2: /bin/sh: No such file or directory\n'
+FAIL p4-defer-cmdsub-file
+  bash  rc=0 out='1|y2|3|4|5|6|7\n'
+  flash rc=0 out='1|y2|3|4|5||6\n' err='<TMPDIR>\\case.sh: line 2: /bin/sh: No such file or directory\n'
+FAIL p4-defer-subshell-file
+  bash  rc=0 out='s=2\nq=4\n135\n'
+  flash rc=0 out='s=2\n134\n' err='<TMPDIR>\\case.sh: line 2: /bin/sh: No such file or directory\n'
+FAIL p4-defer-dup-fd-redirect
+  bash  rc=0 out='2\n3\n1 b=[]\n2\nq=4\n135\n'
+  flash rc=0 out='2\n3\n1 b=[]\n2\n134\n' err='<TMPDIR>\\case.sh: line 3: /bin/sh: No such file or directory\n'
+FAIL p4-defer-sed-r-stdin
+  bash  rc=0 out='x\n2\n3\n4\n5\n1 b=[]\n'
+  flash rc=0 out='x\n1 b=[2]\n' err=''
+FAIL p4-defer-sed-e
+  bash  rc=0 out='q=2\nx\n1 b=3\n'
+  flash rc=0 out='1 b=2\n' err="sed: -e expression #1: unknown command: `e'\n"
+FAIL p4-defer-herestring-midstream
+  bash  rc=0 out='q=2\n13\n4\n5\n'
+  flash rc=0 out='12\n3\n4\n5\n' err='<TMPDIR>\\case.sh: line 1: /bin/sh: No such file or directory\n'
+FAIL p4-defer-while-read-nested-consumers
+  bash  rc=0 out='sh3\n1-2\n4-5\ncs8\n6-7\n9-10\n11-12\n'
+  flash rc=0 out='1-2\n3-4\n5-6\n7-8\n9-10\n11-12\n' err='<TMPDIR>\\case.sh: line 1: /bin/sh: No such file or directory\n'
+FAIL p4-defer-read-n-N-d-mixed
+  bash  rc=0 out='q=kl\nab|cde|f|ghij|mn|op\n'
+  flash rc=0 out='ab|cde|f|ghij|kl\nmn|op\n' err='<TMPDIR>\\case.sh: line 1: /bin/sh: No such file or directory\n'
+FAIL p4-defer-long-lines-pipe
+  bash  rc=0 out='n=20\nq=21:6300\n29\n'
+  flash rc=0 out='n=20\n30\n' err='<TMPDIR>\\case.sh: line 1: /bin/sh: No such file or directory\n'
+FAIL p4-defer-pipe-writer-slow
+  bash  rc=0 out='q=2\n4\n5\n13\n'
+  flash rc=0 out='3\n4\n5\n12\n' err='<TMPDIR>\\case.sh: line 1: /bin/sh: No such file or directory\n'
+FAIL p5-cmp-basic
+  bash  rc=0 out="rc=0\na c differ: char 1, line 1\nrc=1\nrc=1\n1 141 170\na c differ: byte 1, line 1 is 141 a 170 x\ncmp: EOF on 'a' after byte 3, line 1\ncmp: EOF on 'f' after byte 2, in line 1\ncmp: EOF on 'e' which is empty\nrc=2\n"
+  flash rc=0 out='rc=0\na c differ: char 1, line 1\nrc=1\nrc=1\n1 141 170\na c differ: byte 1, line 1 is 141 a 170 x\ncmp: EOF on a after byte 3, line 1\ncmp: EOF on f after byte 2, in line 1\ncmp: EOF on e which is empty\nrc=2\n' err=''
+FAIL umask-subshell-applies
+  bash  rc=0 out='0077\n0077\n0022\na 644\nd 755\nd/e 755\nr 644\nc 644\nt 644\next 644\nb 644\n'
+  flash rc=127 out='0077\n0022\n' err='<TMPDIR>\\case.sh: line 1: chmod: command not found\n<TMPDIR>\\case.sh: line 1: /bin/sh: No such file or directory\n<TMPDIR>\\case.sh: line 1: stat: command not found\n'
+FAIL umask-cmdsubst-pipeline
+  bash  rc=0 out='0007\n0022\ncs 644\np 644\ntop 644\n'
+  flash rc=127 out='0007\n0022\n' err='<TMPDIR>\\case.sh: line 1: stat: command not found\n'
+FAIL umask-cp-new-and-existing
+  bash  rc=0 out='new 640\nold 640\n'
+  flash rc=127 out='' err='<TMPDIR>\\case.sh: line 1: chmod: command not found\n<TMPDIR>\\case.sh: line 1: chmod: command not found\n<TMPDIR>\\case.sh: line 1: stat: command not found\n'
+
+conformance (file mode): 460/490 passed (93.9%)
+
+================ WINSUITE (772/785) ================
+== flash-sh 题目集 ==
+  flash-sh  <REPO>\target\publish-1.0.5\downloaded-final\flash-sh.exe
+  gitbash   C:\Program Files\Git\bin\bash.exe
+  Windows：Microsoft Windows 11 家庭版 10.0.26100 (build 26100)
+  CPU：AMD Ryzen 9 7945HX with Radeon Graphics / 16 核 32 线程；PowerShell Core 7.6.4；并发 8
+  题目：785 道（与 .out 比）
+  flash-sh 10%（78/785）
+  flash-sh 20%（157/785）
+  flash-sh 30%（233/785）
+  flash-sh 50%（392/785）
+  flash-sh 60%（469/785）
+  flash-sh 70%（546/785）
+  flash-sh 80%（629/785）
+  flash-sh 90%（704/785）
+  flash-sh 100%（783/785）
+
+通过 772/785（98.3%）
+  agent            37/38    失败：heredoc-script-run
+  arith            62/62  
+  array            26/26  
+  assoc            20/20  
+  awk              52/52  
+  bigout           12/12  
+  case             13/13  
+  cond             25/27    失败：files r-w-x
+  coreutils        31/35    失败：nl-fold-rev realpath-ln sha-md5 stat-size
+  crlf             10/12    失败：cmdsub-keeps-cr read-keeps-cr
+  eval-source      15/15  
+  exitcode         26/26  
+  find             20/20  
+  function         21/22    失败：recursion-depth
+  glob             25/25  
+  grep             35/35  
+  heredoc          18/18  
+  ifs              18/18  
+  jobs             17/17  
+  param            45/45  
+  pathext           9/9   
+  pipefail         13/13  
+  printf           35/35  
+  quoting          25/25  
+  read             25/27    失败：read-crlf-linux t-timeout
+  scope            21/22    失败：coproc-basic
+  sed              33/33  
+  trap-errexit     27/27  
+  utf8             24/24  
+  winpath          18/18  
+  xargs            14/14  
+
+报告：target\compat-snapshot-1.0.5\winsuite\report.html
+      target\compat-snapshot-1.0.5\winsuite\report.json
+
+================ RUST CARGO TEST --RELEASE (68/68) ================
+Compiling flash-sh v1.0.5 (<REPO>)
+warning: linker stderr: corrupt .drectve at end of def file
+  |
+  = note: `#[warn(linker_messages)]` on by default
+
+warning: `flash-sh` (bin "flash-sh") generated 1 warning
+warning: `flash-sh` (bin "flash-sh" test) generated 1 warning (1 duplicate)
+    Finished `release` profile [optimized] target(s) in 48.27s
+     Running unittests src\main.rs (target/opt-gnu\release\deps\flash_sh-b40e8b378808a214.exe)
+
+running 46 tests
+test applets::fs_ops::audit_tests::dot_and_dotdot_are_refused ... ok
+test path::tests::norm ... ok
+test applets::jq::tests::literals_and_numbers ... ok
+test builtins::builtin_table_tests::is_builtin_matches_list ... ok
+test fast::t::dirname ... ok
+test pattern::tests::prefix_suffix ... ok
+test pattern::tests::basics ... ok
+test path::tests::win_conv ... ok
+test applets::fs_ops::audit_tests::root_is_detected ... ok
+test arith::tests::arith ... ok
+test applets::grep::tests::conv ... ok
+test arith::tests::read_only_refuses_assignment ... ok
+test tests::parse_errors ... ok
+test tests::time_format_and_dev_names ... ok
+test tests::parse_ok ... ok
+test applets::fs_ops::audit_tests::inside_check ... ok
+test tests::arrays ... ok
+test tests::test_builtin ... ok
+test tests::eval_trap_getopts ... ok
+test tests::exit_codes ... ok
+test tests::arithmetic ... ok
+test tests::functions_and_locals ... ok
+test tests::printf_builtin ... ok
+test tests::word_splitting_and_brace ... ok
+test tests::control_flow ... ok
+test tests::echo_and_quotes ... ok
+test tests::errexit_nounset_pipefail_builtins ... ok
+test tests::params ... ok
+test tests::indirect_expansion_on_nameref_gives_target_name ... ok
+test tests::command_substitution_and_pipes ... ok
+test tests::redirections_and_heredoc ... ok
+test tests::output_process_substitution_runs_when_its_writer_is_done ... ok
+test tests::dev_std_redirections_follow_current_descriptors ... ok
+test tests::indirect_expansion_nounset ... ok
+test tests::indirect_expansion_never_runs_code ... ok
+test tests::indirect_expansion_valid_targets ... ok
+test tests::indirect_expansion_with_operators ... ok
+test tests::indirect_subscript_is_read_only ... ok
+test tests::audit7_regressions ... ok
+test tests::bad_subscript_never_falls_back_to_default_index ... ok
+test tests::bugfix_regressions ... ok
+test applets::jq::tests::nesting_limits ... ok
+test tests::audit_019_regressions ... ok
+test tests::audit_018_regressions ... ok
+test tests::indirect_expansion_with_operators_never_runs_code ... ok
+test tests::upstream_and_downstream_compat_regressions ... ok
+
+test result: ok. 46 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.14s
+
+     Running tests\compat_regressions.rs (target/opt-gnu\release\deps\compat_regressions-cce25906d14930e7.exe)
+
+running 22 tests
+test tracing_uses_the_callers_descriptor_and_pipeline_status_is_dense ... ok
+test wait_consumes_a_job_once_but_remembers_its_status ... ok
+test job_views_do_not_transfer_wait_ownership ... ok
+test sed_zero_range_closes_once_per_input ... ok
+test functions_restore_flags_and_target_the_correct_binding ... ok
+test applet_inputs_and_temporary_assignments_are_scoped ... ok
+test mapfile_callback_sees_previous_writes_and_real_descriptor ... ok
+test version_and_compound_key_order ... ok
+test list_references_and_unset_preserve_array_state ... ok
+test grep_record_boundaries_and_shared_input ... ok
+test zero_counts_and_failed_opens_preserve_stream_boundaries ... ok
+test lastpipe_traps_source_and_getopts_control_flow ... ok
+test noclobber_dynamic_fd_and_move_redirects ... ok
+test nameref_reads_and_writes_the_addressed_element ... ok
+test variable_and_argument_boundaries ... ok
+test read_nul_and_applet_edge_regressions ... ok
+test noexec_checks_syntax_without_expansion_or_side_effects ... ok
+test read_counts_characters_and_preserves_unconsumed_input ... ok
+test errexit_and_err_apply_at_the_right_boundary ... ok
+test redirect_requires_exactly_one_field_before_opening ... ok
+test typed_arrays_compound_append_local_export_and_expansion ... ok
+test perf_fastpath_correctness_regressions ... ok
+
+test result: ok. 22 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.60s

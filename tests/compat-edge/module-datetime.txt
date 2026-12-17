@@ -1,0 +1,41 @@
+# Fixed timestamps only; GNU date 9.7 reference with C.UTF-8 and system tzdata.
+### datetime/negative-fractional-epoch
+TZ=UTC date -d '@-0.1' '+%s %N'
+### datetime/negative-fractional-reference-file
+/usr/bin/touch -d '@-1.125' sample; TZ=UTC date -r sample '+%s %N'
+### datetime/positive-fraction-epoch-control
+TZ=UTC date -d '@0.125' '+%s %N'
+### datetime/spring-gap-rejected
+TZ=America/New_York date -d '2024-03-10 02:30:00' '+%F %T %z'
+### datetime/spring-before-gap-control
+TZ=America/New_York date -d '2024-03-10 01:59:59' '+%F %T %z'
+### datetime/elapsed-hours-across-dst
+TZ=America/New_York date -d '2024-03-09 12:00:00 24 hours' '+%F %T %z'
+### datetime/calendar-day-across-dst-control
+TZ=America/New_York date -d '2024-03-09 12:00:00 1 day' '+%F %T %z'
+### datetime/iso-week-year-boundary
+TZ=UTC date -d '2021-01-01' '+%V'
+### datetime/iso-weekyear-format
+TZ=UTC date -d '2024-02-29' '+%G-%g'
+### datetime/sunday-week-overcount
+TZ=UTC date -d '2018-12-31' '+%U'
+### datetime/monday-week-overcount
+TZ=UTC date -d '2019-01-01' '+%W'
+### datetime/leap-day-control
+TZ=UTC date -d '2024-02-29' '+%F %j'
+### datetime/unsupported-nanosecond-width
+TZ=UTC date -d '@0.123456789' '+%3N'
+### datetime/default-nanosecond-width-control
+TZ=UTC date -d '@0.123456789' '+%N'
+### datetime/zero-padding-space-default
+TZ=UTC date -d '@0' '+%0e'
+### datetime/locale-format-c
+TZ=UTC date -d '@0' '+%c'
+### datetime/explicit-offset-control
+TZ=UTC date -d '2024-01-01T12:00:00+05:45' '+%F %T %s'
+### datetime/absolute-date-ignores-weekday
+TZ=UTC date -d '2024-01-31 12:00:00 next Monday' '+%F %T'
+### datetime/leap-second-unix-zone
+TZ=UTC date -d '2016-12-31 23:59:60' '+%F %T'
+### datetime/unsupported-rfc-3339
+TZ=UTC date --rfc-3339=seconds -d '@0'

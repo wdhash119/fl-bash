@@ -1,0 +1,21 @@
+# Indexed arithmetic under nounset and dynamic associative keys.
+### parallel-arith/nounset-empty-indexed
+a=(); (set -u; printf '%s\n' "$((a[0]))"); printf 'rc=%s\n' "$?"
+### parallel-arith/nounset-sparse-indexed
+a=([4]=9); i=2; (set -u; printf '%s\n' "$((a[i]))"); printf 'rc=%s\n' "$?"
+### parallel-arith/nounset-existing-index-control
+a=([4]=9); i=4; (set -u; printf '%s\n' "$((a[i]))"); printf 'rc=%s\n' "$?"
+### parallel-arith/nounset-undeclared-array-control
+unset a; (set -u; printf '%s\n' "$((a[0]))"); printf 'rc=%s\n' "$?"
+### parallel-arith/assoc-empty-key-assignment
+declare -A a=([keep]=old); k=; a[$k]=new; printf '<%s>\n' "${a[$k]-none}"
+### parallel-arith/assoc-empty-key-append
+declare -A a; k=; a[$k]+=new; printf '<%s>\n' "${a[$k]-none}"
+### parallel-arith/assoc-nonempty-key-empty-value-control
+declare -A a; k='has space'; a[$k]=''; printf '<%s>\n' "${a[$k]-none}"
+### parallel-arith/assoc-empty-key-read-diagnostic
+declare -A a; k=; printf '<%s>\n' "${a[$k]-none}"
+### parallel-arith/index-too-negative-diagnostic
+a=(x y); i=-3; printf '<%s>\n' "${a[i]-none}"
+### parallel-arith/index-valid-negative-control
+a=(x y); i=-2; printf '<%s>\n' "${a[i]-none}"

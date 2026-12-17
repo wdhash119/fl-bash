@@ -14,10 +14,11 @@ name = "flash-sh"
 path = "src/main.rs"
 
 [dependencies]
+memchr = "2"
 regex = { version = "1", default-features = false, features = ["std", "perf", "unicode-case", "unicode-perl"] }
 rustc-hash = "2"
-md-5 = "0.11"
-sha2 = "0.11"
+md-5 = { version = "0.11", default-features = false }
+sha2 = { version = "0.11", default-features = false }
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
@@ -38,6 +39,9 @@ codegen-units = 1
 incremental = false
 strip = true
 panic = "abort"
+
+[profile.release.package.sha2]
+opt-level = 3
 
 [profile.dev]
 debug = 0

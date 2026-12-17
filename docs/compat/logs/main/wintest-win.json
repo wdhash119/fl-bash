@@ -1,0 +1,159 @@
+{
+  "version": "1.0.6",
+  "commit": "dbc4fa28d0ecd61943d80632c95ce7bc6d2003ff",
+  "binary_sha256": "dcd36207e32f0fda1b701c24dee946d5d071a976794266f4540526ec1fdd8051",
+  "passed": 30,
+  "total": 30,
+  "results": [
+    {
+      "name": "path-cd-posix-drive",
+      "ok": true,
+      "detail": "(0, '/c/Windows\\n', '')"
+    },
+    {
+      "name": "path-cd-native",
+      "ok": true,
+      "detail": "(0, '/c/Windows/System32\\n', '')"
+    },
+    {
+      "name": "path-test-f-posix",
+      "ok": true,
+      "detail": "(0, 'yes\\n', '')"
+    },
+    {
+      "name": "path-home-pwd-posix",
+      "ok": true,
+      "detail": "('<USERPROFILE> <USERPROFILE>/AppData/Local/Temp/fsh-win-<TMP>\\n', '')"
+    },
+    {
+      "name": "path-native-arg-conversion",
+      "ok": true,
+      "detail": "(0, 'C:\\\\Windows\\r\\n<USERPROFILE>\\\\AppData\\\\Local\\\\Temp\\\\fsh-x\\r\\n', '')"
+    },
+    {
+      "name": "path-roundtrip",
+      "ok": true,
+      "detail": "(0, '/c/Windows/System32\\n', '')"
+    },
+    {
+      "name": "path-tmp-mapping",
+      "ok": true,
+      "detail": "(0, 'hi\\n', '')"
+    },
+    {
+      "name": "path-dev-null",
+      "ok": true,
+      "detail": "(0, 'ok\\n', '')"
+    },
+    {
+      "name": "pathext-cmd",
+      "ok": true,
+      "detail": "(0, 'cmd-ok arg1\\r\\nbat-ok\\r\\nrc=3\\n<USERPROFILE>/AppData/Local/Temp/fsh-win-<TMP>/bin/hellocmd.cmd\\n', '')"
+    },
+    {
+      "name": "pathext-bat-exitcode",
+      "ok": true,
+      "detail": "(0, 'cmd-ok arg1\\r\\nbat-ok\\r\\nrc=3\\n<USERPROFILE>/AppData/Local/Temp/fsh-win-<TMP>/bin/hellocmd.cmd\\n', '')"
+    },
+    {
+      "name": "pathext-command-v",
+      "ok": true,
+      "detail": "(0, 'cmd-ok arg1\\r\\nbat-ok\\r\\nrc=3\\n<USERPROFILE>/AppData/Local/Temp/fsh-win-<TMP>/bin/hellocmd.cmd\\n', '')"
+    },
+    {
+      "name": "native-exe-in-path",
+      "ok": true,
+      "detail": "(0, 'via-cmd\\r\\n', '')"
+    },
+    {
+      "name": "job-timeout-124",
+      "ok": true,
+      "detail": "rc=124 elapsed=2.01s err=flash-sh: timed out after 2s, process tree killed\n"
+    },
+    {
+      "name": "job-timeout-tree-killed",
+      "ok": true,
+      "detail": "ping.exe left: 0"
+    },
+    {
+      "name": "job-timeout-nested-shell",
+      "ok": true,
+      "detail": "rc=124 left=0 el=2.02"
+    },
+    {
+      "name": "job-kill-on-close",
+      "ok": true,
+      "detail": "before=1 left=0"
+    },
+    {
+      "name": "ctrl-break-exit-130",
+      "ok": true,
+      "detail": "send=1 rc=130 before=1"
+    },
+    {
+      "name": "ctrl-break-tree-killed",
+      "ok": true,
+      "detail": "left=0"
+    },
+    {
+      "name": "ctrl-c-exit-130",
+      "ok": true,
+      "detail": "send=1 rc=130 before=1"
+    },
+    {
+      "name": "ctrl-c-tree-killed",
+      "ok": true,
+      "detail": "left=0"
+    },
+    {
+      "name": "shebang-script",
+      "ok": true,
+      "detail": "(0, 'shebang-ok arg\\n', '')"
+    },
+    {
+      "name": "crlf-script-file",
+      "ok": true,
+      "detail": "(0, b'crlf-1\\n', b'')"
+    },
+    {
+      "name": "utf8-names-and-content",
+      "ok": true,
+      "detail": "(0, '中文\\n中文.txt\\n', '')"
+    },
+    {
+      "name": "big-pipe",
+      "ok": true,
+      "detail": "(0, '200000\\n', '')"
+    },
+    {
+      "name": "native-output-pipe",
+      "ok": true,
+      "detail": "(0, 'HELLO\\r\\n', '')"
+    },
+    {
+      "name": "streams-and-exit",
+      "ok": true,
+      "detail": "(7, 'out\\n', 'err\\n')"
+    },
+    {
+      "name": "not-found-127",
+      "ok": true,
+      "detail": "(127, 'flash-sh: line 1: nonexistent_cmd_q: command not found\\n')"
+    },
+    {
+      "name": "child-cwd",
+      "ok": true,
+      "detail": "(0, '<USERPROFILE>\\\\AppData\\\\Local\\\\Temp\\\\fsh-win-<TMP>\\r\\n', '')"
+    },
+    {
+      "name": "child-env-temp-assign",
+      "ok": true,
+      "detail": "(0, 'fromsh\\r\\n', '')"
+    },
+    {
+      "name": "git-from-path",
+      "ok": true,
+      "detail": "(0, 'git-ok\\n', '')"
+    }
+  ]
+}

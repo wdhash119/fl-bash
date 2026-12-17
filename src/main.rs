@@ -29,7 +29,9 @@ usage:
 options:
   -c SCRIPT          run SCRIPT
   -s                 read the script from stdin
+  -n                 check syntax without executing
   -e -u -x           set -e / set -u / set -x
+  -O OPTION          shopt -s OPTION
   -o OPTION          set -o OPTION (e.g. pipefail)
   --timeout SECS     kill the whole process tree after SECS seconds, exit 124
   --applets          list built-in commands (coreutils/grep/sed/find/xargs)
@@ -37,71 +39,45 @@ options:
 ";
 
 fn main() {
-    // applet (multi-call) mode
-    if std::env::var_os("FLASH_SH_APPLET").is_some() {
+    let mut args = std::env::args();
+    let argv0 = args.next().unwrap_or_default();
+    let base = argv0.rsplit(['/', '\\']).next().unwrap_or("").trim_end_matches(".exe");
+    // Multi-call mode: FLASH_SH_APPLET passes the name as the first argument.
+    let applet = std::env::var_os("FLASH_SH_APPLET").is_some();
+    if applet || (base != "flash-sh" && applets::has(base)) {
         std::env::remove_var("FLASH_SH_APPLET");
         proc::applet_init();
-        let args: Vec<String> = std::env::args().skip(1).collect();
-        if args.is_empty() {
+        let mut argv: Vec<_> = args.collect();
+        if !applet {
+            argv.insert(0, base.to_owned());
+        } else if argv.is_empty() {
             eprintln!("flash-sh: applet name missing");
             std::process::exit(2);
         }
-        let code = applets::run(args);
-        shell::flush_out();
-        std::process::exit(code);
-    }
-    // invoked as e.g. ls.exe (copied/linked) -> applet
-    let argv0 = std::env::args().next().unwrap_or_default();
-    let base = argv0.rsplit(['/', '\\']).next().unwrap_or("").trim_end_matches(".exe").to_string();
-    if base != "flash-sh" && applets::has(&base) {
-        proc::applet_init();
-        let mut args: Vec<String> = std::env::args().skip(1).collect();
-        args.insert(0, base);
-        let code = applets::run(args);
+        let code = applets::run(argv);
         shell::flush_out();
         std::process::exit(code);
     }
 
-    let args: Vec<String> = std::env::args().skip(1).collect();
-    if args.len() == 1 && args[0] == "--standby" {
+    let mut arg = args.next();
+    if arg.as_deref() == Some("--standby") && args.len() == 0 {
         run_standby();
     }
-    let mut i = 0;
-    let mut script: Option<String> = None;
-    let mut file: Option<String> = None;
-    let mut timeout: Option<f64> = None;
-    let mut set_opts: Vec<(String, bool)> = vec![];
+    proc::init();
+    let io = Io::from_std();
+    let mut sh = Shell::new("flash-sh", vec![]);
     let mut from_stdin = false;
-    while i < args.len() {
-        let a = &args[i];
+    let mut command = false;
+    let mut timeout = None;
+    while let Some(a) = &arg {
         match a.as_str() {
-            "-c" => {
-                i += 1;
-                match args.get(i) {
-                    Some(s) => script = Some(s.clone()),
-                    None => {
-                        eprintln!("flash-sh: -c: option requires an argument");
-                        std::process::exit(2);
-                    }
-                }
-                i += 1;
-                break;
-            }
-            "-s" => {
-                from_stdin = true;
-                i += 1;
-                break;
-            }
             "--timeout" => {
-                i += 1;
-                timeout = args
-                    .get(i)
-                    .and_then(|s| s.trim_end_matches('s').parse::<f64>().ok())
-                    .filter(|&v| v.is_finite() && v >= 0.0);
-                if timeout.is_none() {
+                let Some(t) = args.next().and_then(|s| s.trim_end_matches('s').parse::<f64>().ok())
+                    .filter(|&v| v.is_finite() && v >= 0.0) else {
                     eprintln!("flash-sh: --timeout needs a non-negative finite number of seconds");
                     std::process::exit(2);
-                }
+                };
+                timeout = Some(t);
             }
             "--version" => {
                 println!("flash-sh {} (bash-compatible subset)", env!("CARGO_PKG_VERSION"));
@@ -112,102 +88,114 @@ fn main() {
                 return;
             }
             "--applets" => {
-                println!("{}", applets::names().join(" "));
+                println!("{}", applets::names());
                 return;
             }
-            "-o" | "+o" => {
-                i += 1;
-                if let Some(n) = args.get(i) {
-                    set_opts.push((n.clone(), a == "-o"));
-                }
-            }
-            "--" => {
-                i += 1;
+            "--" | "-" => {
+                arg = args.next();
                 break;
             }
             "--norc" | "--noprofile" | "-l" | "--login" | "-i" => {}
-            s if (s.starts_with('-') || s.starts_with('+')) && s.len() > 1 && !s.starts_with("--") => {
+            "--posix" => { builtins::set_opt(&mut sh, "posix", true); }
+            s if s.starts_with(['-', '+']) && s.len() > 1 => {
                 let on = s.starts_with('-');
                 for c in s[1..].chars() {
                     match c {
-                        'c' => {
-                            i += 1;
-                            script = args.get(i).cloned();
-                        }
+                        'c' => command = true,
                         's' => from_stdin = true,
-                        _ => set_opts.push((c.to_string(), on)),
+                        'o' | 'O' => {
+                            let Some(name) = args.next() else {
+                                eprintln!("flash-sh: -{}: option requires an argument", c);
+                                std::process::exit(2);
+                            };
+                            if c == 'O' && !name.starts_with('-') {
+                                let flag = if on { "-s" } else { "-u" };
+                                if builtins::shopt(&mut sh, &[flag.into(), name], &io) != 0 {
+                                    shell::flush_out();
+                                    std::process::exit(2);
+                                }
+                            } else if c == 'O' || !builtins::set_opt(&mut sh, &name, on) {
+                                eprintln!("flash-sh: {}: invalid option name", name);
+                                std::process::exit(2);
+                            }
+                        }
+                        _ if !builtins::set_opt(&mut sh, c.encode_utf8(&mut [0; 4]), on) => {
+                            eprintln!("flash-sh: {}: invalid option", a);
+                            std::process::exit(2);
+                        }
+                        _ => {}
                     }
                 }
-                if script.is_some() {
-                    i += 1;
-                    break;
-                }
             }
-            _ => {
-                file = Some(a.clone());
-                i += 1;
-                break;
-            }
+            _ => break,
         }
-        i += 1;
+        arg = args.next();
     }
-    let rest: Vec<String> = args[i.min(args.len())..].to_vec();
-    proc::init();
-    if let Some(t) = timeout {
-        proc::start_timeout(t);
-    }
-    let io = Io::from_std();
-    let (src, arg0, pos) = if let Some(s) = script {
-        let arg0 = rest.first().cloned().unwrap_or_else(|| "flash-sh".into());
-        let pos = if rest.len() > 1 { rest[1..].to_vec() } else { vec![] };
-        (s, arg0, pos)
-    } else if let Some(f) = file {
+    if let Some(t) = timeout { proc::start_timeout(t); }
+    let mut file_top = false;
+    let src = if command {
+        let Some(src) = arg else {
+            eprintln!("flash-sh: -c: option requires an argument");
+            std::process::exit(2);
+        };
+        if let Some(name) = args.next() { sh.arg0 = name; }
+        sh.rare.get_or_insert_with(Default::default).exec_string = Some(src.clone());
+        src
+    } else if from_stdin || arg.is_none() {
+        use std::io::Read;
         shell::SCRIPT_FILE.store(true, std::sync::atomic::Ordering::Relaxed);
-        let p = path::resolve(&std::env::current_dir().unwrap_or_default(), &f);
-        match std::fs::read(&p) {
-            Ok(b) => (String::from_utf8_lossy(&b).into_owned(), f, rest),
+        file_top = true;
+        sh.pos.extend(arg);
+        let mut b = vec![];
+        let _ = std::io::stdin().read_to_end(&mut b);
+        String::from_utf8_lossy(&b).into_owned()
+    } else {
+        shell::SCRIPT_FILE.store(true, std::sync::atomic::Ordering::Relaxed);
+        file_top = true;
+        sh.arg0 = arg.unwrap();
+        sh.call_frames.push(shell::CallFrame::Script {
+            func: "main",
+            source: std::sync::Arc::from(sh.arg0.as_str()),
+            call_line: 0,
+        });
+        match std::fs::read(path::resolve(&sh.cwd, &sh.arg0)) {
+            Ok(b) => String::from_utf8_lossy(&b).into_owned(),
             Err(e) => {
-                eprintln!("flash-sh: {}: {}", f, shell::io_err_text(&e));
+                eprintln!("flash-sh: {}: {}", sh.arg0, shell::io_err_text(&e));
                 std::process::exit(127);
             }
         }
-    } else {
-        let _ = from_stdin;
-        use std::io::Read;
-        let mut s = String::new();
-        let mut b = vec![];
-        let _ = std::io::stdin().read_to_end(&mut b);
-        s.push_str(&String::from_utf8_lossy(&b));
-        (s, "flash-sh".to_string(), rest)
     };
-    let src = src.strip_prefix('\u{feff}').unwrap_or(&src).to_string();
-    let mut sh = Shell::new(&arg0, pos);
-    if shell::SCRIPT_FILE.load(std::sync::atomic::Ordering::Relaxed) {
-        sh.source_stack.push(arg0.clone());
-    }
-    for (o, on) in set_opts {
-        let flag = if on { "-o" } else { "+o" };
-        let long = match o.as_str() {
-            "e" => "errexit",
-            "E" => "errtrace",
-            "u" => "nounset",
-            "x" => "xtrace",
-            "f" => "noglob",
-            "C" => "noclobber",
-            "a" => "allexport",
-            other => other,
+    sh.pos.extend(args);
+    execute(sh, &src, &io, file_top);
+}
+
+fn execute(mut sh: Shell, src: &str, io: &Io, file_top: bool) -> ! {
+    shell::TOP_IO.with(|t| *t.borrow_mut() = Some(io.clone()));
+    if !sh.opts.posix && !sh.opts.noexec {
+        if let Some(env_path) = sh.get_str("BASH_ENV").filter(|s| !s.is_empty()) {
+            let p = path::resolve(&sh.cwd, &env_path);
+            if let Ok(b) = std::fs::read(&p) {
+                let env_src = String::from_utf8_lossy(&b);
+                let env_src = env_src.strip_prefix('\u{feff}').unwrap_or(&env_src);
+                if let Err(Flow::Exit(s)) = sh.run_source_mode(env_src, io, true) {
+                    sh.status = s;
+                    let code = sh.run_exit_trap(io).unwrap_or(s);
+                    shell::flush_out();
+                    shell::flush_procsubs();
+                    std::process::exit(code);
+                }
+            }
         }
-        .to_string();
-        let _ = builtins::run(&mut sh, &["set".into(), flag.into(), long], &io);
     }
-    let code = match sh.run_source(&src, &io) {
+    let src = src.strip_prefix('\u{feff}').unwrap_or(src);
+    let code = match sh.run_source_mode(src, io, file_top) {
         Ok(s) => s,
-        Err(Flow::Exit(s)) => s,
-        Err(Flow::Return(s)) => s,
+        Err(Flow::Exit(s)) | Err(Flow::Return(s)) | Err(Flow::CmdAbort(s)) | Err(Flow::IntArith(s)) => s,
         Err(_) => sh.status,
     };
     sh.status = code;
-    let code = sh.run_exit_trap(&io).unwrap_or(code);
+    let code = sh.run_exit_trap(io).unwrap_or(code);
     shell::flush_out();
     shell::flush_procsubs();
     use std::io::Write;
@@ -367,18 +355,7 @@ fn run_standby() -> ! {
     let null_path = if path::IS_WIN { "NUL" } else { "/dev/null" };
     io.fds[0] = std::fs::File::open(null_path).ok().map(std::sync::Arc::new);
 
-    let src = cmd.strip_prefix('\u{feff}').unwrap_or(&cmd).to_string();
     let mut sh = Shell::new("flash-sh", vec![]);
-    let code = match sh.run_source(&src, &io) {
-        Ok(s) => s,
-        Err(Flow::Exit(s)) => s,
-        Err(Flow::Return(s)) => s,
-        Err(_) => sh.status,
-    };
-    sh.status = code;
-    let code = sh.run_exit_trap(&io).unwrap_or(code);
-    shell::flush_out();
-    shell::flush_procsubs();
-    let _ = std::io::stdout().flush();
-    std::process::exit(code);
+    sh.rare.get_or_insert_with(Default::default).exec_string = Some(cmd.clone());
+    execute(sh, &cmd, &io, false);
 }

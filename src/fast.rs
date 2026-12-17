@@ -70,14 +70,14 @@ pub fn try_run_stateless(argv: &[String], cwd: &Path, tz: Option<&str>, io: &Io)
         "tail" => Some(text::tail(args, io, cwd)),
         "wc" => Some(text::wc_with_locale(args, io, cwd, tz == Some("C"))),
         "sort" => Some(text::sort(args, io, cwd)),
-        "uniq" => Some(text::uniq(args, io, cwd)),
-        "cut" => Some(text::cut(args, io, cwd)),
+        "uniq" => Some(text::uniq_with_locale(args, io, cwd, tz == Some("C"))),
+        "cut" => Some(text::cut_with_locale(args, io, cwd, tz == Some("C"))),
         "tr" => Some(text::tr(args, io)),
         "tee" => Some(text::tee(args, io, cwd)),
         "tac" => Some(text::tac(args, io, cwd)),
         "paste" => Some(text::paste(args, io, cwd)),
         "comm" => Some(text::comm(args, io, cwd)),
-        "nl" => Some(text::nl(args, io, cwd)),
+        "nl" => Some(text::nl_with_locale(args, io, cwd, tz == Some("C"))),
         "fold" => Some(text::fold(args, io, cwd)),
         "join" => Some(text::join(args, io, cwd)),
         "split" => Some(text::split(args, io, cwd)),
@@ -85,9 +85,9 @@ pub fn try_run_stateless(argv: &[String], cwd: &Path, tz: Option<&str>, io: &Io)
         "base64" => Some(text::base64(args, io, cwd)),
         "od" => Some(text::od(args, io, cwd)),
         "seq" => Some(text::seq(args, io)),
-        "expr" => Some(text::expr(args, io)),
-        "basename" => Some(text::basename(args, io)),
-        "dirname" => Some(text::dirname(args, io)),
+        "expr" => Some(text::expr_with_locale(args, io, tz == Some("C"))),
+        "basename" => Some(text::basename_with_posix(args, io, tz == Some("P"))),
+        "dirname" => Some(text::dirname_with_posix(args, io, tz == Some("P"))),
         "yes" => Some(text::yes(args, io)),
         // Filesystem utilities
         "mkdir" => Some(fs_ops::mkdir(args, io, cwd)),
@@ -95,18 +95,18 @@ pub fn try_run_stateless(argv: &[String], cwd: &Path, tz: Option<&str>, io: &Io)
         "rmdir" => Some(fs_ops::rmdir(args, io, cwd)),
         "cp" => Some(fs_ops::cp(args, io, cwd)),
         "mv" => Some(fs_ops::mv(args, io, cwd)),
-        "touch" => Some(fs_ops::touch(args, io, cwd)),
-        "ls" => Some(fs_ops::ls(args, io, cwd)),
+        "touch" => Some(fs_ops::touch_with_tz(args, io, cwd, tz)),
+        "ls" => Some(fs_ops::ls_with_posix(args, io, cwd, tz == Some("P"))),
         "ln" => Some(fs_ops::ln(args, io, cwd)),
         "realpath" => Some(fs_ops::realpath(args, io, cwd)),
         "mktemp" => Some(fs_ops::mktemp(args, io, cwd)),
-        "du" => Some(fs_ops::du(args, io, cwd)),
+        "du" => Some(fs_ops::du_with_block_env(args, io, cwd, tz)),
         // System & time utilities
         "date" => Some(sys_ops::date(args, io, cwd, tz)),
         "uname" => Some(sys_ops::uname(args, io)),
         "whoami" => Some(sys_ops::whoami(args, io)),
         // Specialized applets
-        "sed" => Some(crate::applets::sed::run(args.to_vec(), io, cwd.to_path_buf())),
+        "sed" => Some(crate::applets::sed::run_with_locale(args.to_vec(), io, cwd.to_path_buf(), tz == Some("C"))),
         "grep" | "egrep" | "fgrep" => {
             let mut a: Vec<String> = args.to_vec();
             match argv[0].as_str() {
@@ -122,10 +122,10 @@ pub fn try_run_stateless(argv: &[String], cwd: &Path, tz: Option<&str>, io: &Io)
         "cygpath" => Some(crate::path::cygpath(args, io)),
         "md5sum" => Some(crate::applets::sums::run(crate::applets::sums::Algo::Md5, args.to_vec(), io, cwd.to_path_buf())),
         "sha256sum" => Some(crate::applets::sums::run(crate::applets::sums::Algo::Sha256, args.to_vec(), io, cwd.to_path_buf())),
-        "nproc" => Some(small::nproc(args, io)),
+        "nproc" => Some(small::nproc_with_omp(args, io, tz)),
         "cmp" => Some(small::cmp(args, io, cwd)),
         "find" if !find_needs_subprocess(args) => {
-            Some(crate::applets::find::run_inproc(args.to_vec(), io, cwd.to_path_buf()))
+            Some(crate::applets::find::run_inproc_with_locale(args.to_vec(), io, cwd.to_path_buf(), tz == Some("C")))
         }
         _ => None,
     }
@@ -145,18 +145,40 @@ fn merged_env(sh: &Shell, temps: &[(String, String)]) -> Vec<(String, String)> {
     env
 }
 
+pub fn applet_ctx(sh: &Shell, name: &str, temps: &[(String, String)]) -> Option<String> {
+    match name {
+        "date" | "touch" => sh.get_exported("TZ", temps).or_else(|| sh.get_str("TZ")),
+        "du" => ["DU_BLOCK_SIZE", "BLOCK_SIZE", "BLOCKSIZE"].iter().find_map(|k| {
+            temps.iter().rev().find(|(tk, _)| tk == k).map(|(_, v)| v.clone()).or_else(|| sh.get_str(k))
+        }),
+        "wc" | "sed" | "uniq" | "find" | "expr" | "cut" | "nl" => {
+            if sh.is_c_locale(temps) { Some("C".to_string()) } else { None }
+        }
+        "ls" | "basename" | "dirname" => {
+            let posix = temps.iter().any(|(k, _)| k == "POSIXLY_CORRECT") || sh.get_str("POSIXLY_CORRECT").is_some();
+            if posix { Some("P".to_string()) } else { None }
+        }
+        "nproc" => {
+            let num = sh.get_exported("OMP_NUM_THREADS", temps).unwrap_or_default();
+            let lim = sh.get_exported("OMP_THREAD_LIMIT", temps).unwrap_or_default();
+            Some(format!("{}\0{}", num, lim))
+        }
+        _ => None,
+    }
+}
+
 /// Try to run `argv` in-process. `None` = fall back to spawning the applet process.
 pub fn try_run(sh: &Shell, argv: &[String], temps: &[(String, String)], io: &Io) -> Option<i32> {
     let args = &argv[1..];
     match argv[0].as_str() {
-        "printenv" => Some(sys_ops::printenv_inproc(sh, args, io)),
-        "env" => sys_ops::env_inproc(sh, args, io),
-        "date" => {
-            let tz_tmp = temps.iter().rev().find(|(k, _)| k == "TZ").map(|(_, v)| v.clone());
-            let tz = tz_tmp.or_else(|| sh.get_str("TZ"));
-            Some(sys_ops::date(args, io, &sh.cwd, tz.as_deref()))
+        "printenv" => {
+            let ev = if temps.is_empty() { sh.export_env() } else { merged_env(sh, temps) };
+            Some(sys_ops::printenv_inproc(args, io, ev))
         }
-        "wc" => Some(text::wc_with_locale(args, io, &sh.cwd, sh.is_c_locale(temps))),
+        "env" => {
+            let ev = if temps.is_empty() { sh.export_env() } else { merged_env(sh, temps) };
+            sys_ops::env_inproc(args, io, ev)
+        }
         "awk" | "gawk" => {
             let ev = if awk_needs_shell_env(args) || !temps.is_empty() {
                 Some(merged_env(sh, temps))
@@ -173,7 +195,10 @@ pub fn try_run(sh: &Shell, argv: &[String], temps: &[(String, String)], io: &Io)
             };
             Some(crate::applets::jq::run_with_env(args.to_vec(), io, sh.cwd.clone(), ev))
         }
-        _ => try_run_stateless(argv, &sh.cwd, None, io),
+        name => {
+            let ctx = applet_ctx(sh, name, temps);
+            try_run_stateless(argv, &sh.cwd, ctx.as_deref(), io)
+        }
     }
 }
 

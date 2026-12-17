@@ -1,0 +1,97 @@
+# Incremental black-box cases. Keep results deterministic across entry points.
+### next-args/shift-zero-and-past-end
+set -- '' 'has space'; shift 0; printf 'zero=%s:%s\n' "$?" "$#"; shift 3; printf 'past=%s:%s\n' "$?" "$#"; printf '<%s>\n' "$@"
+### next-args/function-shift-isolation
+set -- outer ''; f() { shift; printf 'inner=%s\n' "$#"; printf '<%s>\n' "$@"; }; f alpha '' 'two words'; printf 'outer=%s\n' "$#"; printf '<%s>\n' "$@"
+### next-args/quoted-at-empty-anchor
+set --; set -- "L$@R" "$@"; printf '%s:<%s>\n' "$#" "$1"
+### next-args/quoted-at-two-empty-anchors
+set -- '' ''; set -- "L$@R" "$@"; printf 'argc=%s\n' "$#"; printf '<%s>\n' "$@"
+### next-args/unquoted-at-ifs-empty
+IFS=; set -- 'a b' '' c; set -- $@; printf 'argc=%s\n' "$#"; printf '<%s>\n' "$@"
+### next-args/quoted-star-unset-vs-empty-ifs
+set -- 'a b' '' c; unset IFS; printf 'unset=<%s>\n' "$*"; IFS=; printf 'empty=<%s>\n' "$*"
+### next-args/nested-default-quoted-at
+set -- a '' 'b c'; unset v; set -- "L${v:-"$@"}R"; printf 'argc=%s\n' "$#"; printf '<%s>\n' "$@"
+### next-args/ifs-leading-trailing-nonwhite
+IFS=' :'; x=' : alpha :: beta : '; set -- $x; printf 'argc=%s\n' "$#"; printf '<%s>\n' "$@"
+### next-read/final-partial-loop
+printf 'first\n\nlast' >in; while IFS= read -r x || [[ -n $x ]]; do printf '<%s>\n' "$x"; done <in
+### next-read/read-zero-preserves-input
+printf 'alpha\nbeta\n' >in; { v=old; IFS= read -r -n 0 v; printf 'zero=%s:<%s>\n' "$?" "$v"; IFS= read -r v; printf 'next=%s:<%s>\n' "$?" "$v"; } <in
+### next-read/read-negative-count
+printf 'alpha\n' >in; { v=old; read -r -n -1 v; printf 'negative=%s:<%s>\n' "$?" "$v"; read -r v; printf 'next=%s:<%s>\n' "$?" "$v"; } <in
+### next-read/line-limit-versus-exact-count
+printf 'ab\ncd\n' >in; { IFS= read -r -n 3 a; IFS= read -r -N 3 b; IFS= read -r c; printf '<%s><%s><%s>:%s\n' "$a" "$b" "$c" "$?"; } <in
+### next-read/continuation-vs-raw
+printf '%s\n' 'left\' 'right' 'tail' >in; { IFS= read x; IFS= read -r y; printf '<%s><%s>\n' "$x" "$y"; } <in; { IFS= read -r x; IFS= read -r y; printf '<%s><%s>\n' "$x" "$y"; } <in
+### next-read/last-field-mixed-ifs
+IFS=' :'; printf ' :a:: b : c : \n' >in; read -r x y z <in; printf '<%s><%s><%s>\n' "$x" "$y" "$z"
+### next-read/mapfile-nonzero-origin-keeps-holes
+a=([0]=zero [2]=two [9]=nine); printf 'new\nlast' >in; mapfile -t -O 2 a <in; printf 'idx:<%s>\n' "${!a[@]}"; printf 'val:<%s>\n' "${a[@]}"
+### next-read/mapfile-skip-past-eof
+a=(old old); printf 'solo\n' >in; mapfile -t -s 9 a <in; printf '%s:%s\n' "$?" "${#a[@]}"
+### next-read/mapfile-zero-limit-after-skip
+printf 'zero|one||last' >in; mapfile -t -d '|' -s 1 -n 0 a <in; printf 'count=%s\n' "${#a[@]}"; printf '<%s>\n' "${a[@]}"
+### next-printf/negative-star-width-and-precision
+printf '<%*.*s>|<%*.*s>\n' -6 3 abcdef 5 -1 xyz
+### next-printf/format-reuse-with-missing-args
+printf '<%s:%03d>\n' a 7 b
+### next-printf/flag-precedence
+printf '<%+06d>|<%#06x>|<% 06d>|<%.0d>|<%#.0o>\n' 12 26 12 0 0
+### next-printf/n-with-destination-then-read
+n=99; printf -v line '%s%n%s' AB n CDE; printf '<%s>:%s\n' "$line" "$n"
+### next-printf/n-count-resets-per-invocation
+printf '%s%n;%s%n\n' abc a de b; printf 'a=%s,b=%s\n' "$a" "$b"; printf '%n' z; printf 'z=%s\n' "$z"
+### next-printf/stop-discards-remaining-formats
+printf -v x '<%b>:%s\n' 'left\cignored' right next unused; printf 'rc=%s <%s>\n' "$?" "$x"
+### next-printf/binary-format-and-argument
+printf '\x41%b' '\0101'; printf '%b%b' '\0' '\0377'
+### next-printf/numeric-partial-and-reuse
+printf '<%d>\n' 12oops 9; printf 'status=%s\n' "$?"
+### next-printf/signed-and-uppercase-formats
+printf '<%i>|<%X>|<%u>|<%o>\n' 0x10 31 10 8
+### next-printf/empty-format-does-not-write
+printf -v v '' a b; printf 'status=%s <%s>\n' "$?" "${v-unset}"
+### next-state/getopts-cluster-optind
+set -- -abc value tail; while getopts 'ab:c' flag; do printf '<%s>:<%s>:%s\n' "$flag" "${OPTARG-unset}" "$OPTIND"; done; printf 'stop=%s\n' "$OPTIND"
+### next-state/getopts-double-dash-and-empty-argument
+set -- -a '' -- -b; while getopts 'a:b' flag; do printf '<%s>:<%s>:%s\n' "$flag" "${OPTARG-unset}" "$OPTIND"; done; shift "$((OPTIND-1))"; printf 'rest=%s:<%s>\n' "$#" "$1"
+### next-state/getopts-silent-missing-vs-unknown
+set -- -z -a; while getopts ':a:' flag; do printf '<%s>:<%s>:%s\n' "$flag" "${OPTARG-unset}" "$OPTIND"; done
+### next-state/source-set-positional-with-args
+printf '%s\n' 'set -- inner ""' 'printf "sourced:%s\n" "$#"' >args.sh; set -- outer; . ./args.sh one two three; printf 'caller:%s:%s\n' "$#" "$1"
+### next-state/nested-local-option-restore
+f() { local -; set -f; g; case $- in *f*) echo inner:on;; *) echo inner:off;; esac; }; g() { local -; set +f; case $- in *f*) echo nested:on;; *) echo nested:off;; esac; }; set +f; f; case $- in *f*) echo outer:on;; *) echo outer:off;; esac
+### next-state/temporary-ifs-during-read
+IFS=:; printf 'a,b:c\n' >in; IFS=, read -r a b <in; printf '<%s><%s><%s>\n' "$a" "$b" "$IFS"
+### next-flow/case-retest-then-fallthrough
+x=abc; case $x in a*) echo first ;;& *z) echo skipped ;; *c) echo matched ;& no) echo fallthrough ;; *) echo stopped ;; esac
+### next-flow/case-no-match-status
+case x in y) false;; esac; printf 'unmatched=%s\n' "$?"; case x in x) false;; esac; printf 'matched=%s\n' "$?"
+### next-flow/continue-two-at-final-inner-iteration
+for a in A B; do for b in 1 2; do printf '%s%s\n' "$a" "$b"; if [[ $b == 2 ]]; then continue 2; fi; done; echo skipped; done; echo done
+### next-flow/break-two-through-group
+for a in A B; do for b in 1 2; do { printf '%s%s\n' "$a" "$b"; break 2; }; done; echo skipped; done; echo done
+### next-flow/short-circuit-negated-pipeline
+set -o pipefail; ! false | true && printf 'negated\n'; false | true || printf 'pipefail\n'; set +o pipefail; false | true && printf 'last\n'
+### next-flow/pipestatus-captured-before-next-command
+false | true | false; saved=("${PIPESTATUS[@]}"); printf '<%s>\n' "${saved[@]}"
+### next-flow/until-substitution-status
+n=0; until [[ $n == 2 ]]; do n=$((n+1)); printf '<%s>\n' "$(printf '%s\n\n' "$n")"; done; printf 'end=%s\n' "$?"
+### next-followup/read-negative-exact-count
+printf 'alpha\n' >in; { v=old; read -r -N -1 v; printf 'negative=%s:<%s>\n' "$?" "$v"; read -r v; printf 'next=%s:<%s>\n' "$?" "$v"; } <in
+### next-followup/read-malformed-count
+printf 'alpha\n' >in; { v=old; read -r -n nope v; printf 'invalid=%s:<%s>\n' "$?" "$v"; read -r v; printf 'next=%s:<%s>\n' "$?" "$v"; } <in
+### next-followup/printf-string-star-precision-boundaries
+printf '<%.*s>|<%.*s>|<%.*s>\n' -1 abc 0 abc 2 abc
+### next-followup/printf-numeric-star-precision-boundaries
+printf '<%.*d>|<%.*d>|<%.*d>\n' -1 0 0 0 2 0
+### next-followup/printf-hex-prefix-and-padding
+printf '<%#8x>|<%#08x>|<%#08X>|<%#08x>\n' 31 31 31 0
+### next-followup/printf-explicit-integer-precision-overrides-zero
+printf '<%06.3d>|<%06.3d>|<%#08.4x>\n' 7 -7 31
+### next-followup/printf-integer-zero-with-precision-zero
+printf '<%.0i>|<%.0u>|<%.0x>|<%.0o>|<%#.0o>\n' 0 0 0 0 0
+### next-followup/printf-float-zero-with-precision-zero
+printf '<%.0f>|<%#.0f>\n' 0 0
