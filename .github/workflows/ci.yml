@@ -140,3 +140,69 @@ jobs:
             conformance-msvc.json
           if-no-files-found: ignore
           retention-days: 7
+
+  linux-musl:
+    name: Static Linux musl (${{ matrix.arch }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x64
+            target: x86_64-unknown-linux-musl
+            artifact: flash-sh-linux-x64
+            run_tests: true
+          - arch: arm64
+            target: aarch64-unknown-linux-musl
+            artifact: flash-sh-linux-arm64
+            run_tests: false
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Install musl target & cross linker
+        run: |
+          rustup target add ${{ matrix.target }}
+          if [ "${{ matrix.arch }}" = "x64" ]; then
+            sudo apt-get update && sudo apt-get install -y --no-install-recommends musl-tools
+          else
+            sudo apt-get update && sudo apt-get install -y --no-install-recommends gcc-aarch64-linux-gnu
+          fi
+
+      - name: Cache Cargo (${{ matrix.target }})
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target/${{ matrix.target }}
+          key: linux-musl-${{ matrix.target }}-${{ hashFiles('Cargo.lock') }}-${{ hashFiles('Cargo.toml') }}
+          restore-keys: linux-musl-${{ matrix.target }}-
+
+      - name: Build static release binary
+        env:
+          CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_LINKER: musl-gcc
+          CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER: aarch64-linux-gnu-gcc
+          CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_RUSTFLAGS: -C target-feature=+crt-static
+          CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_RUSTFLAGS: -C target-feature=+crt-static
+        run: |
+          cargo build --release --locked --target ${{ matrix.target }}
+          mkdir -p dist
+          cp "target/${{ matrix.target }}/release/flash-sh" "dist/${{ matrix.artifact }}"
+          ls -lh "dist/${{ matrix.artifact }}"
+          file "dist/${{ matrix.artifact }}"
+
+      - name: Test --serve on static musl binary
+        if: matrix.run_tests
+        env:
+          CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_LINKER: musl-gcc
+          CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_RUSTFLAGS: -C target-feature=+crt-static
+        run: |
+          cargo test --release --locked --target ${{ matrix.target }} --test serve
+
+      - name: Upload static Linux binary
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ matrix.artifact }}
+          path: dist/${{ matrix.artifact }}
+          retention-days: 14

@@ -10,6 +10,7 @@ mod parser;
 mod path;
 mod pattern;
 mod proc;
+mod serve;
 mod shell;
 mod timeout;
 mod umask;
@@ -34,6 +35,7 @@ options:
   -O OPTION          shopt -s OPTION
   -o OPTION          set -o OPTION (e.g. pipefail)
   --timeout SECS     kill the whole process tree after SECS seconds, exit 124
+  --serve            start FSH2 multiplexed binary-framed server on stdin/stdout
   --applets          list built-in commands (coreutils/grep/sed/find/xargs)
   --version          print version
 ";
@@ -62,6 +64,9 @@ fn main() {
     let mut arg = args.next();
     if arg.as_deref() == Some("--standby") && args.len() == 0 {
         run_standby();
+    }
+    if arg.as_deref() == Some("--serve") && args.len() == 0 {
+        serve::run_serve();
     }
     proc::init();
     let io = Io::from_std();
