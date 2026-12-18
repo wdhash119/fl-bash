@@ -3186,7 +3186,11 @@ impl<'a> Interp<'a> {
                     }
                     Ok(avail) => {
                         if let Some(rel) = memchr::memchr(d, avail) {
-                            put_rec(&mut self.fields, &avail[..rel]);
+                            let mut rec = &avail[..rel];
+                            if cfg!(windows) && d == b'\n' && rec.last() == Some(&b'\r') {
+                                rec = &rec[..rec.len() - 1];
+                            }
+                            put_rec(&mut self.fields, rec);
                             rd.consume(rel + 1);
                             Some(true)
                         } else {
@@ -3213,6 +3217,9 @@ impl<'a> Interp<'a> {
                         let gd = self.rec_buf.last() == Some(&d);
                         if gd {
                             self.rec_buf.pop();
+                            if cfg!(windows) && d == b'\n' && self.rec_buf.last() == Some(&b'\r') {
+                                self.rec_buf.pop();
+                            }
                         }
                         put_rec(&mut self.fields, &self.rec_buf);
                         gd
@@ -3586,6 +3593,9 @@ fn read_record(rd: &mut dyn BufRead, rs: &str) -> Option<(String, String)> {
         }
         let rt = if buf.last() == Some(&b'\n') {
             buf.pop();
+            if cfg!(windows) && buf.last() == Some(&b'\r') {
+                buf.pop();
+            }
             "\n".to_string()
         } else {
             String::new()
@@ -3601,6 +3611,8 @@ fn read_record(rd: &mut dyn BufRead, rs: &str) -> Option<(String, String)> {
             }
             if b[0] == b'\n' {
                 rd.consume(1);
+            } else if cfg!(windows) && b.starts_with(b"\r\n") {
+                rd.consume(2);
             } else {
                 break;
             }
@@ -3613,6 +3625,10 @@ fn read_record(rd: &mut dyn BufRead, rs: &str) -> Option<(String, String)> {
                 Ok(0) | Err(_) => break,
                 Ok(_) => {}
             }
+            if cfg!(windows) && line.ends_with(b"\r\n") {
+                line.truncate(line.len() - 2);
+                line.push(b'\n');
+            }
             if line == b"\n" {
                 rt.push('\n');
                 // eat further blank lines
@@ -3620,6 +3636,10 @@ fn read_record(rd: &mut dyn BufRead, rs: &str) -> Option<(String, String)> {
                     match rd.fill_buf() {
                         Ok(b) if !b.is_empty() && b[0] == b'\n' => {
                             rd.consume(1);
+                            rt.push('\n');
+                        }
+                        Ok(b) if cfg!(windows) && b.starts_with(b"\r\n") => {
+                            rd.consume(2);
                             rt.push('\n');
                         }
                         _ => break,

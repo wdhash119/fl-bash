@@ -1329,3 +1329,42 @@ fn dev_std_redirections_follow_current_descriptors() {
         assert_eq!(out(src), want, "{}", src);
     }
 }
+
+#[cfg(windows)]
+#[test]
+fn windows_crlf_handling() {
+    // Multi-line command substitution normalizes CRLF -> LF while preserving standalone CR
+    assert_eq!(
+        out("for x in $(printf 'a\\r\\nb\\r\\nc\\r\\n'); do printf '[%s]' \"$x\"; done"),
+        "[a][b][c]"
+    );
+    assert_eq!(
+        out("x=$(printf 'a\\rb\\r\\n'); printf '%s' \"$x\""),
+        "a\rb"
+    );
+
+    // mapfile -t / readarray -t strip CR before LF on Windows
+    assert_eq!(
+        out("mapfile -t arr < <(printf 'a\\r\\nb\\r\\n'); for x in \"${arr[@]}\"; do printf '[%s]' \"$x\"; done"),
+        "[a][b]"
+    );
+
+    // sed strips trailing CR on text lines by default; -b / --binary preserves CR
+    assert_eq!(out("printf 'foo\\r\\n' | sed 's/foo$/bar/'"), "bar\n");
+    assert_eq!(out("printf 'foo\\r\\n' | sed -n '/^foo$/p'"), "foo\n");
+    assert_eq!(out("printf 'a\\r\\nb\\r\\n' | sed 's/a/A/g'"), "A\nb\n");
+    assert_eq!(out("printf 'foo\\r\\n' | sed -b 's/foo$/bar/'"), "foo\r\n");
+
+    // awk strips trailing CR when RS is newline or paragraph mode
+    assert_eq!(out("printf 'a,b\\r\\n' | awk -F, '{printf \"[%s]\", $2}'"), "[b]");
+    assert_eq!(out("printf 'foo\\r\\n' | awk '/^foo$/{print \"ok\"}'"), "ok\n");
+    assert_eq!(out("printf 'a\\r\\nb\\r\\n\\r\\nc\\r\\n' | awk -v RS= '{printf \"[%s]\", $0}'"), "[a\nb][c]");
+
+    // text applets: cut, uniq, sort, paste, comm, join
+    assert_eq!(out("printf 'a,b\\r\\n' | cut -d, -f2"), "b\n");
+    assert_eq!(out("printf 'a\\r\\na\\n' | uniq"), "a\n");
+    assert_eq!(out("printf 'b\\r\\na\\r\\na\\n' | sort -u"), "a\nb\n");
+    assert_eq!(out("printf 'a\\r\\nb\\r\\n' | paste -sd,"), "a,b\n");
+    assert_eq!(out("comm -12 <(printf 'a\\r\\nb\\r\\n') <(printf 'a\\nb\\n')"), "a\nb\n");
+    assert_eq!(out("join <(printf '1 a\\r\\n') <(printf '1 b\\r\\n')"), "1 a b\n");
+}

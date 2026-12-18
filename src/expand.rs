@@ -516,9 +516,20 @@ impl Shell {
             self.errmsg(io, "warning: command substitution: ignored null byte in input");
             buf.retain(|&b| b != 0);
         }
+        if path::IS_WIN && memchr::memchr(b'\r', &buf).is_some() {
+            let mut w = 0usize;
+            let len = buf.len();
+            for r in 0..len {
+                if buf[r] == b'\r' && r + 1 < len && buf[r + 1] == b'\n' {
+                    continue;
+                }
+                buf[w] = buf[r];
+                w += 1;
+            }
+            buf.truncate(w);
+        }
         while buf.last() == Some(&b'\n') {
             buf.pop();
-            if path::IS_WIN && buf.last() == Some(&b'\r') { buf.pop(); }
         }
         String::from_utf8(buf).unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned())
     }

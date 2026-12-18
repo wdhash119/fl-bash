@@ -140,6 +140,9 @@ fn read_record_ex(rd: &mut BufReader<&File>, sep: u8, buf: &mut Vec<u8>, strip_s
         if let Some(pos) = memchr::memchr(sep, avail) {
             let take = if strip_sep { pos } else { pos + 1 };
             buf.extend_from_slice(&avail[..take]);
+            if cfg!(windows) && strip_sep && sep == b'\n' && buf.last() == Some(&b'\r') {
+                buf.pop();
+            }
             rd.consume(pos + 1);
             return Ok(Some(true));
         }
@@ -285,7 +288,8 @@ fn split_records<'a>(data: &'a [u8], sep: u8) -> Vec<&'a [u8]> {
     let mut out = Vec::with_capacity((data.len() / 32).clamp(16, 1 << 20));
     let mut start = 0;
     for i in memchr::memchr_iter(sep, data) {
-        out.push(&data[start..i]);
+        let end = if cfg!(windows) && sep == b'\n' && i > start && data[i - 1] == b'\r' { i - 1 } else { i };
+        out.push(&data[start..end]);
         start = i + 1;
     }
     if start < data.len() {
@@ -2530,7 +2534,8 @@ pub fn sort_limit(args: &[String], limit: Option<usize>, io: &Io, cwd: &Path) ->
                 let mut v = Vec::with_capacity(cap);
                 let mut start = 0usize;
                 for pos in memchr::memchr_iter(sep, data) {
-                    let r = make_plain_rec(data, start, pos - start);
+                    let end = if cfg!(windows) && sep == b'\n' && pos > start && data[pos - 1] == b'\r' { pos - 1 } else { pos };
+                    let r = make_plain_rec(data, start, end - start);
                     if let Some(k) = top_k { topk_push(data, &mut v, k, r, gflags.reverse); } else { v.push(r); }
                     start = pos + 1;
                 }
@@ -2996,7 +3001,11 @@ pub fn uniq_with_locale(args: &[String], io: &Io, cwd: &Path, c_locale: bool) ->
             } else {
                 cur.clear();
                 if let Some(rel) = memchr::memchr(sep, &buf[*pos..]) {
-                    cur.extend_from_slice(&buf[*pos..*pos + rel]);
+                    let mut rec = &buf[*pos..*pos + rel];
+                    if cfg!(windows) && sep == b'\n' && rec.last() == Some(&b'\r') {
+                        rec = &rec[..rec.len() - 1];
+                    }
+                    cur.extend_from_slice(rec);
                     *pos += rel + 1;
                     Ok(Some(true))
                 } else {

@@ -4888,7 +4888,15 @@ fn mapfile(sh: &mut Shell, args: &[String], io: &Io) -> R<i32> {
         }
     }
     let value = |rec: &[u8]| {
-        let rec = if trim { rec.strip_suffix(&[delim]).unwrap_or(rec) } else { rec };
+        let rec = if trim {
+            match rec.strip_suffix(&[delim]) {
+                Some(r) if path::IS_WIN && delim == b'\n' => r.strip_suffix(b"\r").unwrap_or(r),
+                Some(r) => r,
+                None => rec,
+            }
+        } else {
+            rec
+        };
         // Bash stores C strings: a NUL truncates the value, not the input record.
         crate::shell::encode_raw_bytes(rec.split(|&b| b == 0).next().unwrap_or_default())
     };

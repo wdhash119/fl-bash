@@ -1842,6 +1842,7 @@ struct LineSource<'a> {
     idx: usize,
     cur: Option<Box<dyn BufRead>>,
     sep: u8,
+    binary: bool,
     peeked: Option<(Vec<u8>, bool /* had_sep */)>,
     io: &'a Io,
     abort_on_read_err: bool,
@@ -1849,12 +1850,13 @@ struct LineSource<'a> {
 }
 
 impl<'a> LineSource<'a> {
-    fn new(files: Vec<Option<PathBuf>>, sep: u8, stdin: Option<File>, io: &'a Io, abort_on_read_err: bool) -> Result<Self, String> {
+    fn new(files: Vec<Option<PathBuf>>, sep: u8, binary: bool, stdin: Option<File>, io: &'a Io, abort_on_read_err: bool) -> Result<Self, String> {
         let mut s = LineSource {
             files,
             idx: 0,
             cur: None,
             sep,
+            binary,
             peeked: None,
             io,
             abort_on_read_err,
@@ -1907,6 +1909,9 @@ impl<'a> LineSource<'a> {
                     let had_sep = buf.last() == Some(&self.sep);
                     if had_sep {
                         buf.pop();
+                        if cfg!(windows) && !self.binary && self.sep == b'\n' && buf.last() == Some(&b'\r') {
+                            buf.pop();
+                        }
                     }
                     self.peeked = Some((buf, had_sep));
                     return Ok(());
@@ -2231,10 +2236,12 @@ impl<'a> ExecState<'a> {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn run_stream(
     cmds: &mut [Cmd],
     quiet: bool,
     sep: u8,
+    binary: bool,
     files: Vec<Option<PathBuf>>,
     stdin: Option<File>,
     out: &mut dyn Write,
@@ -2243,7 +2250,7 @@ fn run_stream(
     abort_on_read_err: bool,
     unterminated_out: &mut bool,
 ) -> Result<i32, String> {
-    let mut src = LineSource::new(files, sep, stdin, io, abort_on_read_err)?;
+    let mut src = LineSource::new(files, sep, binary, stdin, io, abort_on_read_err)?;
     let mut st = ExecState {
         pat: Vec::new(),
         had_sep: true,
@@ -2377,6 +2384,7 @@ fn try_fast_subst(
     cmds: &[Cmd],
     quiet: bool,
     sep: u8,
+    binary: bool,
     files: &[Option<PathBuf>],
     stdin: Option<File>,
     out: &mut dyn Write,
@@ -2386,6 +2394,7 @@ fn try_fast_subst(
     if sep != b'\n' || cmds.is_empty() {
         return None;
     }
+    let strip_cr = cfg!(windows) && !binary;
     for c in cmds {
         if c.addr.start.is_some() || c.addr.negate {
             return None;
@@ -2412,7 +2421,8 @@ fn try_fast_subst(
                 let want_nth = if sc.nth > 0 { sc.nth } else { 1 };
                 let direct_stream = !sc.print && !quiet && want_nth <= 1;
                 // Whole-chunk SIMD `memmem` fast path for unconditional literal `s/pat/rep/g`.
-                let lit_subst = if direct_stream
+                let lit_subst = if !strip_cr
+                    && direct_stream
                     && sc.global
                     && !fast.icase
                     && !fast.raw_pat.is_empty()
@@ -2517,6 +2527,9 @@ fn try_fast_subst(
                         let had_nl = line_buf.last() == Some(&b'\n');
                         if had_nl {
                             line_buf.pop();
+                            if strip_cr && line_buf.last() == Some(&b'\r') {
+                                line_buf.pop();
+                            }
                         }
                         let sb = line_buf.as_slice();
                         let is_utf8 = sb.is_ascii() || std::str::from_utf8(sb).is_ok();
@@ -2738,6 +2751,9 @@ fn try_fast_subst(
             let had_nl = line_buf.last() == Some(&b'\n');
             if had_nl {
                 line_buf.pop();
+                if strip_cr && line_buf.last() == Some(&b'\r') {
+                    line_buf.pop();
+                }
             }
             let sb = line_buf.as_slice();
             let any_hit = cmds.iter().any(|c| match &c.action {
@@ -2833,6 +2849,7 @@ pub fn run_with_locale(args: Vec<String>, io: &Io, cwd: PathBuf, c_locale: bool)
     let mut quiet = false;
     let mut ere = false;
     let mut separate = false;
+    let mut binary = false;
     let mut sep = b'\n';
     let mut in_place: Option<String> = None;
     let mut scripts: Vec<String> = Vec::new();
@@ -2859,6 +2876,8 @@ pub fn run_with_locale(args: Vec<String>, io: &Io, cwd: PathBuf, c_locale: bool)
             sep = 0;
         } else if a == "--separate" || a == "-s" {
             separate = true;
+        } else if a == "--binary" {
+            binary = true;
         } else if a == "--unbuffered" || a == "-u" {
             // accepted
         } else if a == "--in-place" {
@@ -2914,6 +2933,7 @@ pub fn run_with_locale(args: Vec<String>, io: &Io, cwd: PathBuf, c_locale: bool)
                     b'E' | b'r' => ere = true,
                     b'z' => sep = 0,
                     b's' => separate = true,
+                    b'b' => binary = true,
                     b'u' => {}
                     b'i' => {
                         in_place = Some(a[k + 1..].to_string());
@@ -3001,9 +3021,9 @@ pub fn run_with_locale(args: Vec<String>, io: &Io, cwd: PathBuf, c_locale: bool)
             let mut out_buf: Vec<u8> = Vec::new();
             reset_cmds(&mut cmds);
             let mut unterminated = false;
-            let r = match try_fast_subst(&cmds, quiet, sep, &[Some(p.clone())], None, &mut out_buf, io, true) {
+            let r = match try_fast_subst(&cmds, quiet, sep, binary, &[Some(p.clone())], None, &mut out_buf, io, true) {
                 Some(res) => res,
-                None => run_stream(&mut cmds, quiet, sep, vec![Some(p.clone())], None, &mut out_buf, cwd.clone(), io, true, &mut unterminated),
+                None => run_stream(&mut cmds, quiet, sep, binary, vec![Some(p.clone())], None, &mut out_buf, cwd.clone(), io, true, &mut unterminated),
             };
             match r {
                 Ok(_) => {
@@ -3095,7 +3115,7 @@ pub fn run_with_locale(args: Vec<String>, io: &Io, cwd: PathBuf, c_locale: bool)
         for inp in inputs {
             reset_cmds(&mut cmds);
             let this_stdin = if inp.is_none() { stdin_opt.take() } else { None };
-            let r = run_stream(&mut cmds, quiet, sep, vec![inp], this_stdin, &mut out, cwd.clone(), io, false, &mut unterminated_out);
+            let r = run_stream(&mut cmds, quiet, sep, binary, vec![inp], this_stdin, &mut out, cwd.clone(), io, false, &mut unterminated_out);
             match r {
                 Ok(141) => return 141,
                 Ok(c) if c != 0 => exit_code = c,
@@ -3111,9 +3131,9 @@ pub fn run_with_locale(args: Vec<String>, io: &Io, cwd: PathBuf, c_locale: bool)
     }
 
     let mut unterminated_out = false;
-    let r = match try_fast_subst(&cmds, quiet, sep, &inputs, stdin_f.as_ref().and_then(|f| f.try_clone().ok()), &mut out, io, false) {
+    let r = match try_fast_subst(&cmds, quiet, sep, binary, &inputs, stdin_f.as_ref().and_then(|f| f.try_clone().ok()), &mut out, io, false) {
         Some(res) => res,
-        None => run_stream(&mut cmds, quiet, sep, inputs, stdin_f, &mut out, cwd, io, false, &mut unterminated_out),
+        None => run_stream(&mut cmds, quiet, sep, binary, inputs, stdin_f, &mut out, cwd, io, false, &mut unterminated_out),
     };
     match r {
         Ok(code) => code,
