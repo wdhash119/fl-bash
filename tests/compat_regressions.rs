@@ -1651,3 +1651,217 @@ shopt -s nocasematch; [[ abc =~ ^ABC$ ]]; echo "re1=$?"
         "hook=loaded\n",
     );
 }
+
+#[test]
+fn v109_post_audit_regressions() {
+    let w = Work::new();
+
+    // 1. P0 xargs batching & OS command-line limit, in-proc echo/applets, checkhash, mv --backup, cp flags
+    std::fs::create_dir_all(w.0.join("ch1")).unwrap();
+    std::fs::create_dir_all(w.0.join("ch2")).unwrap();
+    w.write("ch1/mych", "#!/bin/sh\necho A\n");
+    w.write("ch2/mych", "#!/bin/sh\necho B\n");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        for rel in ["ch1/mych", "ch2/mych"] {
+            std::fs::set_permissions(w.0.join(rel), std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+    }
+    w.check(
+        &[
+            "-c",
+            r#"
+seq 100000 109999 | xargs echo | wc -c | tr -d ' '
+seq 1 12000 | xargs -n 6000 echo | wc -c | tr -d ' '
+PATH="$PWD/ch1:$PWD/ch2:$PATH"
+shopt -s checkhash
+mych >/dev/null
+rm -f ch1/mych
+mych
+printf 'a\n' > m1; printf 'b\n' > m2; mv --backup=numbered m1 m2; ls m2* | sort | tr '\n' ','
+echo
+printf 'c\n' > m3; mv -b m3 m2; ls m2* | sort | tr '\n' ','
+echo
+printf 'd\n' > m4; mv -n --backup=simple m4 m2 2>/dev/null; echo "mvnb=$?"
+printf 's\n' > c1; printf 'd\n' > c2
+cp --update=none-fail c1 c2 2>/dev/null; echo "cpnf=$?"
+cp -n --update=none-fail c1 c2 2>/dev/null; echo "cpnnf=$?"
+cp --preserve=bogus c1 c3 2>/dev/null; echo "cppb=$?"
+"#,
+        ],
+        0,
+        "70000\n60894\nB\nm2,m2.~1~,\nm2,m2.~1~,m2.~2~,\nmvnb=1\ncpnf=1\ncpnnf=0\ncppb=1\n",
+    );
+
+    // 2. awk gawk extensions (BEGINFILE/ENDFILE, gensub, strtonum, asort/asorti, patsplit, scalar-as-array)
+    //    and built-in jq duplicate --arg precedence + wide object lookup
+    w.check(
+        &[
+            "-c",
+            r#"
+awk 'BEGIN {
+  print strtonum("0x10"), strtonum("012"), strtonum("08"), strtonum(" 012"), strtonum("-0x1a")
+  print gensub(/([a-z]+)([0-9]+)/, "\\2-\\1", 2, "abc123def456")
+  print gensub(/([a-z]+)([0-9]+)/, "\\2-\\1-&", "g", "abc123 def456")
+  n = patsplit("foo=12, bar=34", a, /[a-z]+=[0-9]+/, seps)
+  print n, a[1], a[2], "|" seps[1] "|"
+  split("10 2 b a 1", b, " ")
+  m = asort(b, c); s=""; for(i=1;i<=m;i++) s=s c[i] ","; print m, s
+  delete d; d["b"]=1; d["10"]=2; d["2"]=3; d["a"]=4
+  m = asorti(d, e); s=""; for(i=1;i<=m;i++) s=s e[i] ","; print m, s
+  m = asorti(d, e2, "@val_num_desc"); s=""; for(i=1;i<=m;i++) s=s e2[i] ","; print m, s
+}'
+printf 'x\ny\n' > bf1.txt
+awk 'BEGINFILE{print "BF:" FILENAME ":" ERRNO; if (ERRNO != "") nextfile} {print "R:" FNR ":" $0} ENDFILE{print "EF:" FILENAME ":" FNR}' no_such_bf.txt bf1.txt | sed 's/:No such file.*/:ERR/'
+awk 'BEGIN{print a; a[1]=2}' 2>/dev/null; echo "saa=$?"
+FLASH_SH_JQ=builtin jq -n --arg a 1 --arg a 2 '$a'
+"#,
+        ],
+        0,
+        concat!(
+            "16 10 8 12 0\n",
+            "abc123456-def\n",
+            "123-abc-abc123 456-def-def456\n",
+            "2 foo=12 bar=34 |, |\n",
+            "5 1,2,10,a,b,\n",
+            "4 10,2,a,b,\n",
+            "4 a,2,10,b,\n",
+            "BF:no_such_bf.txt:ERR\n",
+            "BF:bf1.txt:\n",
+            "R:1:x\n",
+            "R:2:y\n",
+            "EF:bf1.txt:2\n",
+            "\nsaa=2\n",
+            "\"1\"\n",
+        ),
+    );
+
+    // 3. Shell compatibility fixes (readonly -f, wait -n -p array, read -a, source args, localvar_inherit,
+    //    IFS emit_list, lastpipe+set -m, [[ =~ ]] bad regex rc=2, param-transform, file EXIT trap,
+    //    nameref arith subscript, printf %.Nq/%.NQ, here-string NUL)
+    w.write("src_args.sh", "set -- inner1 inner2\n");
+    w.write(
+        "file_exit_trap.sh",
+        "set -e\ntrap 'printf \"<cleanup:%d>\\n\" \"$?\"' EXIT\n{ false; } >captured\n",
+    );
+    w.check(&["file_exit_trap.sh"], 1, "");
+    w.check(&["-c", "cat captured"], 0, "<cleanup:1>\n");
+    w.check(
+        &[
+            "-c",
+            r#"
+f(){ echo old; }; readonly -f f
+f(){ echo new; } 2>/dev/null; echo "rodef=$?"
+unset -f f 2>/dev/null; echo "rouns=$?"
+f
+a=(keep0 keep1); wait -n -p 'a[1]' 2>/dev/null; echo "wrc=$? a1=${a[1]}"
+readonly -a ra=(x); read -a ra <<< "y" 2>/dev/null; echo "rra=$?"
+declare -A aa=(); read -a aa <<< "y" 2>/dev/null; echo "raa=$?"
+sf(){ . ./src_args.sh extra; echo "sf=$#:$*"; }; sf one two
+shopt -s localvar_inherit; lv=outer; lvf(){ local lv=inner; echo "lv1=$lv"; }; lvf; lvf2(){ local lv; echo "lv2=$lv"; }; lvf2
+IFS=:; set -- a b; printf '[%s]' ${u:-$@}; echo
+set -m; shopt -s lastpipe; lp=orig; printf 'chg\n' | read lp; echo "lpm=$lp"; set +m
+[[ a =~ [ && 1 == 1 ]]; echo "reand=$?"
+[[ ! (a =~ [) ]]; echo "renot=$?"
+[[ a =~ [ || 1 == 1 ]]; echo "reor1=$?"
+[[ a =~ [ || 0 == 1 ]]; echo "reor0=$?"
+[[ 0 == 1 || a =~ [ ]]; echo "reor2=$?"
+declare -i ui; printf '<%s>\n' "${ui[@]@a}"
+(set -u; arr=(x); echo "${arr[2]@a}") 2>/dev/null; echo "at_u=$?"
+a=(10 20); declare -n r='a[1]'; i=0; echo "nr=$(( r[i++] += (i+=1) ))" 2>/dev/null
+printf '<%.3q>|<%s>|<%s>\n' 'a b c' "$(printf '%.2Q' 'ab cd')" "$(printf '%.3Q' 'a b cd')"
+read -r hs <<< $'hi\x00there'; echo "hs=<$hs>"
+"#,
+        ],
+        0,
+        concat!(
+            "rodef=1\nrouns=1\nold\n",
+            "wrc=127 a1=keep1\n",
+            "rra=1\nraa=1\n",
+            "sf=2:one two\n",
+            "lv1=inner\nlv2=outer\n",
+            "[a b]\n",
+            "lpm=orig\n",
+            "reand=2\nrenot=0\nreor1=0\nreor0=1\nreor2=2\n",
+            "<i>\n",
+            "at_u=1\n",
+            "nr=2\n",
+            "<a\\ >|<ab>|<a\\ b>\n",
+            "hs=<hi>\n",
+        ),
+    );
+
+    // 4. Applet compatibility fixes (sed F/RHS backref/s-flags, mkdir/rmdir, mktemp -u, du, realpath,
+    //    touch DST, cmp, paste dir, nl -d UTF-8, od -S -N, tr, cut, shuf, wc, uniq, seq)
+    w.check(
+        &[
+            "-c",
+            r#"
+printf 'a\n' > sf1; sed -n 'F;p' sf1
+printf 'aa\n' | sed 's/a/[\1]/' 2>/dev/null; echo "sbref=$?"
+printf 'aa\n' | sed 's/a/X/0' 2>/dev/null; echo "s0=$?"
+printf 'aa\n' | sed 's/a/X/gg' 2>/dev/null; echo "sgg=$?"
+mkdir -pv mdir/sub/
+rmdir -pv mdir/sub/
+mkdir -p rdot/sub; rmdir -p rdot/./sub 2>/dev/null; echo "rdot=$?"; test -d rdot && echo "rdot_kept=1"
+mkdir -p duT/sub; printf 'abc' > duT/a; printf 'abc' > duT/sub/b; printf '12345' > duT/x.tmp
+du -bs duT
+du -b --exclude='*.tmp' duT | tr '\n' '|'
+echo
+du -b -t4 duT | tr '\n' '|'
+echo
+du -s -d0 -b duT 2>/dev/null; echo "dusd0=$?"
+printf 'abc' > cL; printf 'abX' > cR
+cmp -n 08 cL cR 2>/dev/null; echo "c08=$?"
+cmp -n 0b1 cL cR; echo "c0b1=$?"
+printf 'abc' | cmp -i 1:0 - -; echo "css=$?"
+mkdir -p mkb; printf x > mkb/nd; mktemp -u mkb/nd/pXXX 2>/dev/null; echo "mknd=$?"
+printf x > rplain; realpath rplain/. 2>/dev/null; echo "rpdot=$?"
+touch -d @1730563200 -m tref; touch -d @1000000000 tf
+TZ=America/New_York touch -r tref -d 'UTC 1 day' tf; TZ=UTC date -r tf +%s
+mkdir -p pdir; printf 'one\ntwo\n' | paste - pdir 2>/dev/null | tr '\t\n' ':|'; echo "prc=${PIPESTATUS[1]}"
+printf '中中\na\n' | LC_ALL=C.UTF-8 nl -d 中 | tr '\n' '|'
+echo
+printf 'abcdef\0' | od -An --strings=2 -N3
+printf 'aaz\n' | tr a '[:upper:]' 2>/dev/null; echo "trm=$?"
+printf 'aaz\n' | tr -d '[==]' 2>/dev/null; echo "treq=$?"
+printf 'aaz\n' | tr --del a
+printf 'abcde\n' | cut -b '1 3' --output-delimiter='|'
+printf 'abcde\n' | cut -b '+1' 2>/dev/null; echo "cutp=$?"
+printf 'a\nb\nc\0' | cut -f 2 -d $'\n' -s
+printf 'a\nb\nc\n' > shf; shuf --head ' 2' shf | wc -l | tr -d ' '
+printf 'a\n' > wfa; printf -- '-\0wfa\0' | wc -l --files0-from=- 2>/dev/null | tr '\n' '|'; echo "wcd=${PIPESTATUS[1]}"
+printf 'a\xe2\x80\xafb\n' | LC_ALL=C.UTF-8 POSIXLY_CORRECT=1 wc -w | tr -d ' '
+printf 'i\nI\n' | LC_ALL=tr_TR.utf8 uniq -ic | wc -l | tr -d ' '
+LC_ALL=de_DE.utf8 seq 0 0.5 1 | tr '\n' ','
+echo
+"#,
+        ],
+        0,
+        concat!(
+            "sf1\na\n",
+            "sbref=1\ns0=1\nsgg=1\n",
+            "mkdir: created directory 'mdir'\nmkdir: created directory 'mdir/sub/'\n",
+            "rmdir: removing directory, 'mdir/sub/'\nrmdir: removing directory, 'mdir'\n",
+            "rdot=1\nrdot_kept=1\n",
+            "11\tduT\n",
+            "3\tduT/sub|6\tduT|\n",
+            "11\tduT|\n",
+            "11\tduT\ndusd0=0\n",
+            "c08=2\nc0b1=0\ncss=0\n",
+            "mknd=1\nrpdot=1\n",
+            "1730631600\n",
+            "one:|two:|prc=1\n",
+            "|     1\ta|\n",
+            "abc\n",
+            "trm=1\ntreq=1\nz\n",
+            "a|c\ncutp=1\nb\n",
+            "2\n",
+            "1 wfa|1 total|wcd=1\n",
+            "1\n",
+            "2\n",
+            "0,0,0,5,1,0,\n",
+        ),
+    );
+}

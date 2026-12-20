@@ -148,19 +148,26 @@ fn parse_cmp_u64(t: &str) -> Option<u64> {
     let (n, rest) = if (s.starts_with("0x") || s.starts_with("0X")) && bs.len() > 2 && bs[2].is_ascii_hexdigit() {
         let end = 2 + bs[2..].iter().take_while(|b| b.is_ascii_hexdigit()).count();
         (u64::from_str_radix(&s[2..end], 16).ok()?, &s[end..])
-    } else if bs[0] == b'0' && bs.len() > 1 && matches!(bs[1], b'0'..=b'7') {
-        let end = 1 + bs[1..].iter().take_while(|b| matches!(b, b'0'..=b'7')).count();
+    } else if (s.starts_with("0b") || s.starts_with("0B")) && bs.len() > 2 && matches!(bs[2], b'0' | b'1') {
+        let end = 2 + bs[2..].iter().take_while(|b| matches!(b, b'0' | b'1')).count();
+        (u64::from_str_radix(&s[2..end], 2).ok()?, &s[end..])
+    } else if bs[0] == b'0' && bs.len() > 1 && bs[1].is_ascii_digit() {
+        let end = 1 + bs[1..].iter().take_while(|b| b.is_ascii_digit()).count();
+        if !bs[1..end].iter().all(|b| matches!(b, b'0'..=b'7')) {
+            return None;
+        }
         (u64::from_str_radix(&s[1..end], 8).ok()?, &s[end..])
     } else if bs[0].is_ascii_digit() {
         let end = bs.iter().take_while(|b| b.is_ascii_digit()).count();
         (s[..end].parse::<u64>().ok()?, &s[end..])
     } else {
-        return None;
+        // Bare unit suffix without leading digits (e.g. `K`, `kB`, `MiB`) implies 1 * unit.
+        (1u64, s)
     };
     let mult: u64 = match rest {
-        "" => 1,
+        "" if bs[0].is_ascii_digit() => 1,
         "kB" | "KB" => 1_000,
-        "k" | "K" | "KiB" => 1_024,
+        "k" | "K" | "KiB" | "kiB" => 1_024,
         "MB" => 1_000_000,
         "M" | "MiB" => 1_024 * 1_024,
         "GB" => 1_000_000_000,
@@ -291,22 +298,9 @@ pub fn cmp(args: &[String], io: &Io, cwd: &Path) -> i32 {
         files.push("-".into());
     }
     let (n1, n2) = (files[0].clone(), files[1].clone());
-    // Both operands are stdin: compare against a single buffered copy (or identical if same skip).
+    // Both operands are stdin: GNU cmp treats two `-` operands as the same input stream (always equal).
     if n1 == "-" && n2 == "-" {
-        if skip1 == skip2 {
-            return 0;
-        }
-        let mut buf = Vec::new();
-        match open_in("-", io, cwd).and_then(|mut r| r.read_to_end(&mut buf)) {
-            Ok(_) => {}
-            Err(e) => {
-                if !silent { err_io(io, "cmp", "-", &e); }
-                return 2;
-            }
-        }
-        let mut s1 = &buf[(skip1 as usize).min(buf.len())..];
-        let mut s2 = &buf[(skip2 as usize).min(buf.len())..];
-        return cmp_readers(&mut s1, &mut s2, &n1, &n2, silent, verbose, bytes, limit, io);
+        return 0;
     }
     let mut i1 = match open_in(&n1, io, cwd) {
         Ok(r) => r,
@@ -335,6 +329,18 @@ pub fn cmp(args: &[String], io: &Io, cwd: &Path) -> i32 {
         return 2;
     }
     cmp_readers(&mut i1, &mut i2, &n1, &n2, silent, verbose, bytes, limit, io)
+}
+
+fn cmp_write_out(io: &Io, s: &str) -> Result<(), i32> {
+    use std::io::Write;
+    let Some(mut f) = io.fds[1].as_deref() else {
+        return Err(2);
+    };
+    if let Err(e) = f.write_all(s.as_bytes()) {
+        io.errf(format_args!("cmp: standard output: {}\n", crate::shell::io_err_text(&e)));
+        return Err(2);
+    }
+    Ok(())
 }
 
 #[inline(never)]
@@ -392,7 +398,11 @@ fn cmp_readers(
                     io.errf(format_args!("cmp: EOF on {} after byte {}, in line {}\n", short, byte, line));
                 }
             }
-            if !out.is_empty() { io.out(&out); }
+            if !out.is_empty() {
+                if let Err(rc) = cmp_write_out(io, &out) {
+                    return rc;
+                }
+            }
             return 1;
         }
         let mut take = (l1 - p1).min(l2 - p2);
@@ -426,7 +436,9 @@ fn cmp_readers(
                         let _ = writeln!(out, "{} {:3o} {:3o}", byte, c1, c2);
                     }
                     if out.len() >= 16384 {
-                        io.out(&out);
+                        if let Err(rc) = cmp_write_out(io, &out) {
+                            return rc;
+                        }
                         out.clear();
                     }
                 } else {
@@ -435,7 +447,9 @@ fn cmp_readers(
                     } else {
                         let _ = writeln!(out, "{} {} differ: {} {}, line {}", n1, n2, unit_word(), byte, line);
                     }
-                    io.out(&out);
+                    if let Err(rc) = cmp_write_out(io, &out) {
+                        return rc;
+                    }
                     return 1;
                 }
             }
@@ -447,7 +461,11 @@ fn cmp_readers(
         p1 += take;
         p2 += take;
     }
-    if !out.is_empty() { io.out(&out); }
+    if !out.is_empty() {
+        if let Err(rc) = cmp_write_out(io, &out) {
+            return rc;
+        }
+    }
     if differ { 1 } else { 0 }
 }
 

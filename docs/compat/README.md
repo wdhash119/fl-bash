@@ -1,6 +1,6 @@
 # fl-bash 兼容性测试现状与跨设备续测指南
 
-> 当前最新版本：**`v1.0.9`**（提交 [`7d5dce3`](../../CHANGELOG.md)，Windows x64 正式版 `flash-sh.exe` SHA-256：`a4dda5a7168062a3f6d5af7ae7282ea3ce3dd81488d7d7d38decd613818aee91`，`1,986,560 B`）；历史基线 **`v1.0.5`** 日志完整保留于 [logs/v1.0.5/](logs/v1.0.5/)，当前 `main` 脱敏日志归档于 [logs/main/](logs/main/)。
+> 当前最新版本：**`v1.0.10`**（提交 [`44c0275`](../../CHANGELOG.md)，Windows x64 正式版 `flash-sh.exe` SHA-256：`ec523650bde362d56432880e7f48f4d14a037e0e9a5586e05e6d033e99edb025`，`2,038,272 B`）；历史基线 **`v1.0.5`** 日志完整保留于 [logs/v1.0.5/](logs/v1.0.5/)，当前 `main` 脱敏日志归档于 [logs/main/](logs/main/)。
 >
 > 本文档及 [logs/main/](logs/main/)、[logs/v1.0.5/](logs/v1.0.5/) 内的脱敏日志用于记录已完成的兼容性检查结果、剩余已知差异和标准化复跑方法，便于在任意 Windows / Linux / WSL 设备上直接接续测试与对比基线。
 
@@ -13,6 +13,11 @@
 6. **`v1.0.9`**（正式版，提交 `7d5dce3`，CI 全绿 `49974162440`）完成两轮重大改进：
    - **流式化与线性空间重构（`0da5240`）**：`diff` 线性空间 Myers 重写 + `-q` 64 KiB 流式快路径、12 个全量缓冲文本工具流式化（`head`/`tail`/`uniq`/`nl`/`fold`/`tac`/`comm`/`paste`/`join`/`split`/`base64 -d`/`od` 峰值内存压降至 `0.77–1.53 MiB`，**65×–648× 降幅**；`cut` 100k -47.3%）及 `sort -n` 整数快路径 + 多线程并行归并（`-55.8%`）。
    - **独立审计修复与 Shell/Applet 弱侧提速（`b0fb06a`）**：修复全部 P0 数据安全与回归项（`uniq in in` 原地保护、`od -j`/`tac -` 共享 stdin、`split` 自动扩展后缀/`-n`/`--numeric-suffixes`/`-e`、`diff -q` 二进制/`-r` 头/GNU `shift_boundaries`、`sort -n` 64 位精确整数/`-g`/`-t`、`join -i`/顺序检查/`-z`、`printf '%d' ''`）、高优先级 Applet 差异（`sed`/`grep`/`awk`/`xargs`/`ls`）及 Bash 5.3 Shell 语法/内建差异（逐行错误恢复、`[[ -R ]]`/`test -R`、`export -f`、`CallFrame` 调用栈、`declare -f`、`local` 无参、`shopt -o`/`set +o/+B`/`xpg_echo`、`PPID`/`UID`/`EUID`/`SHELLOPTS`/`BASHOPTS`/`SRANDOM`/`SECONDS`/`BASH_ENV`/`command_not_found_handle`/`read -i` 等）；同时消除 Shell 核心 $O(n^2)$ 弱侧（`replace_star_2k` **96.0×**、`replace_lit_16k` **29.3×**、`extglob_parse_8k` **29.1×**、`trim_star_16k` **11.1×**、`cond_regex_5k` **3.25×**），新增 `diff` GNU `too_expensive` 截断（`diff_perm_20k` **49.4×**、`diff_bswap_20k` **15.2×**、`diff_repeat_50k` **12.9×**）与流式 `diff -q`（`-` stdin **111×** 降内存、`-i` **71×** 降内存）、并行 `sort -f/-k2`/多键/`-m` 最小堆（**1.72×–3.41×**）、`cmp` 128 KiB 缓冲（**2.86×**）及并行 `grep -c`（**1.26×–10.6×**），并通过 `Arc<FuncEntry>` + 单字节特殊变量快门使常规热路径进一步提速（`arith_loop` -3.1%、`string_ops` -11.3%、`func_calls` -8.2%）。零新增依赖，`compat-edge --suite all` 908 项（`exact` `860 → 867`，Dist == Stable 908/908 一致）与 `--no-inproc` 886 项（`exact` `846 → 853`）均为 **0 回归**，Rust 回归增至 **77/77**，Windows CI Conformance **462/490（94.3%）**，Linux Conformance **485/490（99.0%）**，解压后 MCP 自测 **38/38**，Windows 精简版体积为 **`1,986,560 B`（1.89 MiB）**。
+7. **`v1.0.10`**（正式版，提交 `44c0275`，CI 全绿 `50472222676`）针对 `v1.0.9` 独立性能与增量兼容性评测完成全面修复与瓶颈消除，并将仓库默认 `README.md` 切换为简体中文（英文版迁至 `README.en.md`）：
+   - **P0 正确性与增量回归（`9a38fa2`）**：修复 Windows `xargs` 超长命令行静默 `rc=127` / 截断输出（引入 Windows UTF-16 `CreateProcessW` 长度预算切批与标准退出码 `124`/`126`/`127`），并为 `xargs`/`find -exec` 接入进程内无状态内建快路径（`find -exec echo` 1k **411.0×**、`xargs -n 100` **331.9×**、`-n 1000` **52.0×**）；修复 `shopt -s checkhash` 失效缓存重解析（`FL-R01`）、`mv --backup` 全模式与 `-n` 互斥（`FL-N01`）、`cp -H`/`--preserve`/`--update=none-fail`（`FL-O01`）。
+   - **核心性能瓶颈消除**：`awk` `Val::Str(Rc<String>)` 原地追加消除 $O(N^2)$ 拼接退化（400k 累加 `11,545 → 47.1 ms`，**244.9×**，峰值内存 `7.9 → 1.8 MiB`；`out = out $0 "\n"` 10k 行 **21.1×**）；`Rc<Regex>` 保留 DFA 缓存并加速单次替换（`awk sub` 180k **14.4×**、`gsub` **9.28×**、`[[ =~ ]]` 5k **2.29×**）；`OrdMap` 改用 `FxHashMap` 索引并加速数值循环（10M 迭代 **1.71×**）；内置 `jq` 宽对象引入 32 键阈值 `FxHashMap` 索引（50k 键 `3,163 → 36.0 ms`，**88.0×**）；常规 Shell 核心热路径零回退（`arith_loop` -4.1%、`echo_printf` -1.5%、`string_ops` -2.5%、`func_calls` -0.2%）。
+   - **Shell / Applet 与 gawk 扩展**：修复 17 项 Shell/内建边界差异（`readonly -f`、Unix `access()` 防 FIFO 挂起、`wait -n -p` 数组、`read -a`、`cd` 逻辑路径与只读 `PWD`、`source` 带参恢复、未加引号 `${u:-$@}`、`set -m` 禁用 `lastpipe`、`[[ =~ ]]` 非法正则 `&&`/`||`/`!` 状态传播、`@a` 参数转换、脚本文件重定向 `EXIT` trap、`printf %.Nq/%.NQ`/C locale/`-v`、`globstar` 符号链接、here-string `\0`、字节级 `getopts`），新增 `awk` `BEGINFILE`/`ENDFILE`/`ERRNO`/`gensub`/`strtonum`/`patsplit`/`asort`/`asorti` 与标量转数组 `rc=2`、`sed F`/反向引用/标志校验、`jq` 重复 `--arg` 以及 `mkdir`/`rmdir`/`mktemp`/`realpath`/`du`/`touch` DST/`cmp`/`wc`/`uniq`/`cut`/`tr`/`paste`/`comm`（Unix `strcoll_l`）/`nl`/`shuf`/`od`/`seq` 边界修复。
+   - **全套验证**：零新增依赖，Rust 回归增至 **78/78**、`compat-edge --suite all` 908 项（Dist == Stable 908/908 一致）与 `--no-inproc` 886 项及全部 10 个专项扩展套件均 **0 回归**，`awk-gawk` **61/61**，`jq` **181/181**，`winsuite` **772/785**（`new_fail: 0`），本地 Windows Conformance **461/490**（+1 修复 `umask-cmdsubst-pipeline`）、CI Windows Conformance **462/490（94.3%）**、Linux Conformance **485/490（99.0%）**，解压后 MCP 自测 **38/38**，Windows 精简版体积为 **`2,038,272 B`（1.94 MiB）**。
 
 ## 1. v1.0.5 发布时全套件实测总览
 
@@ -55,7 +60,8 @@
 | `v1.0.6` | 8 | 0（全部 502 项，深度 61 → 0；两轮下游 58/61 + 10 模块全修复） | 772 / 785 | 72 / 72 | `1,804,288 B` |
 | `v1.0.7` | 8 | 0（908 项与 `--no-inproc` 0 回归；`ls`/`find`/`du` 4.66×–12.91× 提速 + FL-01..FL-15 与 11 组历史问题修复） | —（Windows Conformance 460/490 · Linux 485/490） | 73 / 73 | `1,882,624 B` |
 | `v1.0.8` | 8 | 0（908 项与 `--no-inproc` 0 回归；F01–F03 + 20 余组增量审计差异全修复，核心循环提速 1.3%–5.3%） | 772 / 785（Windows CI Conformance 462/490 · Linux 485/490） | 74 / 74 | `1,892,352 B` |
-| **`v1.0.9`** | **8** | **0（908 项 `exact 860→867` 与 `--no-inproc` 0 回归；线性 `diff`/流式 12 工具 + 独立审计 P0/Shell/Applet 全面修复 + 弱侧最高 96× 提速）** | **—（Windows CI Conformance 462/490 · Linux 485/490 · MCP 38/38）** | **77 / 77** | **`1,986,560 B`** |
+| `v1.0.9` | 8 | 0（908 项 `exact 860→867` 与 `--no-inproc` 0 回归；线性 `diff`/流式 12 工具 + 独立审计 P0/Shell/Applet 全面修复 + 弱侧最高 96× 提速） | —（Windows CI Conformance 462/490 · Linux 485/490 · MCP 38/38） | 77 / 77 | `1,986,560 B` |
+| **`v1.0.10`** | **8** | **0（908 项 + 10 个专项扩展套件与 `--no-inproc` 0 回归；`xargs` 预算修复 & `awk`/`jq`/`xargs` 提速最高 411× + gawk 扩展 + 50 余项兼容修复）** | **772 / 785（本地 Conformance 461/490 · CI 462/490 · Linux 485/490 · MCP 38/38）** | **78 / 78** | **`2,038,272 B`** |
 
 详细历轮排查过程见 [history.md](history.md)；v1.0.5 所有剩余差异的脚本、两端原始输出与根因分析见 [remaining-diffs.md](remaining-diffs.md)。
 

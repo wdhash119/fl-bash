@@ -503,6 +503,7 @@ pub struct SetOpts {
     pub noclobber: bool,
     pub allexport: bool,
     pub nobraceexpand: bool,
+    pub monitor: bool,
 }
 
 #[derive(Clone, Default, Debug)]
@@ -546,6 +547,7 @@ pub struct FuncEntry {
     pub src: Arc<str>,
     pub def_source: Arc<str>,
     pub exported: bool,
+    pub readonly: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -584,6 +586,7 @@ pub struct RareShell {
     pub exec_string: Option<String>,
     pub test_v: Vec<(String, bool)>,
     pub hash_tbl: HashMap<String, String>,
+    pub arith_warns: Vec<String>,
 }
 
 #[derive(Clone)]
@@ -650,6 +653,8 @@ pub struct Shell {
     pub temp_frame: bool,
     /// True once `run_exit_trap` has started in this shell (prevents re-firing self-installed EXIT traps).
     pub exit_trap_done: bool,
+    /// True while executing a top-level script file (not `-c` / eval / subshell).
+    pub in_file_top: bool,
     /// Infrequently used state ($BASH_COMMAND, persisted `{var}` fds), boxed so `Shell::clone()` stays small & fast.
     pub rare: Option<Box<RareShell>>,
 }
@@ -764,6 +769,7 @@ impl Shell {
             nref_depth: 0,
             temp_frame: false,
             exit_trap_done: false,
+            in_file_top: false,
             rare: None,
         };
         for (k, v) in std::env::vars_os() {
@@ -784,6 +790,7 @@ impl Shell {
                                         src: src.clone(),
                                         def_source: Arc::from("environment"),
                                         exported: true,
+                                        readonly: false,
                                     }),
                                 );
                                 continue;
@@ -1356,10 +1363,6 @@ impl Shell {
         Ok(())
     }
 
-    pub fn declare_local(&mut self, name: &str) {
-        self.declare_local_inherit(name, false);
-    }
-
     pub fn declare_local_inherit(&mut self, name: &str, inherit: bool) {
         let len = self.locals.len();
         if len == 0 || self.locals[len - 1].contains_key(name) { return; }
@@ -1461,19 +1464,37 @@ impl Shell {
         }
     }
 
-    pub fn set_cwd(&mut self, p: PathBuf) {
+    pub fn set_cwd(&mut self, p: PathBuf, io: &Io) -> bool {
         let old_pwd = self.get_str("PWD");
         self.cwd = p;
+        let mut ok = true;
         if let Some(old) = old_pwd {
-            let _ = self.set_var("OLDPWD", old);
-            if let Some(v) = self.globals.get_mut("OLDPWD") {
-                v.exported = true;
+            match self.set_var("OLDPWD", old) {
+                Ok(()) => {
+                    if let Some(v) = self.globals.get_mut("OLDPWD") {
+                        v.exported = true;
+                    }
+                }
+                Err(e) => {
+                    self.errmsg(io, &e);
+                    ok = false;
+                }
             }
         }
-        let _ = self.set_var("PWD", path::to_posix(&self.cwd));
-        if let Some(v) = self.globals.get_mut("PWD") {
-            v.exported = true;
+        match self.set_var("PWD", path::to_posix(&self.cwd)) {
+            Ok(()) => {
+                if let Some(v) = self.globals.get_mut("PWD") {
+                    v.exported = true;
+                }
+            }
+            Err(e) => {
+                if ok {
+                    self.errmsg(io, &e);
+                }
+                ok = false;
+            }
         }
+        ok
     }
 
     #[cold]
@@ -1536,6 +1557,9 @@ impl Shell {
         }
         if !self.opts.nobraceexpand {
             s.push('B');
+        }
+        if self.opts.monitor {
+            s.push('m');
         }
         s.push('c');
         s
@@ -1636,54 +1660,62 @@ impl Shell {
     /// `Flow::CmdAbort` (and in script/sourced files `Flow::IntArith`), skipping any remaining
     /// `;`-separated items on the same logical line before continuing on the next line.
     pub fn run_program_top(&mut self, prog: &Program, io: &Io, file_top: bool) -> R<i32> {
+        let prev_file_top = self.in_file_top;
+        if file_top {
+            self.in_file_top = true;
+        }
         let mut st = self.status;
         let mut cur: Option<Io> = None;
         let mut pver = self.persist_ver;
         let mut idx = 0;
-        while idx < prog.items.len() {
-            let item = &prog.items[idx];
-            let io_now = cur.as_ref().unwrap_or(io);
-            let res = if item.background {
-                Ok(self.run_background(&item.cmd, io_now))
-            } else {
-                self.run_andor(&item.cmd, io_now)
-            };
-            match res {
-                Ok(s) => {
-                    st = s;
-                    self.status = st;
-                    if self.io_dirty != 0 {
-                        self.sync_program_io(&mut cur, io, &mut pver);
-                    }
-                    idx += 1;
-                }
-                Err(Flow::CmdAbort(s)) => {
-                    st = s;
-                    self.status = st;
-                    if self.opts.errexit || self.opts.posix {
-                        return Err(Flow::Exit(st));
-                    }
-                    while idx < prog.items.len() && !prog.items[idx].nl_after {
+        let out: R<i32> = (|| {
+            while idx < prog.items.len() {
+                let item = &prog.items[idx];
+                let io_now = cur.as_ref().unwrap_or(io);
+                let res = if item.background {
+                    Ok(self.run_background(&item.cmd, io_now))
+                } else {
+                    self.run_andor(&item.cmd, io_now)
+                };
+                match res {
+                    Ok(s) => {
+                        st = s;
+                        self.status = st;
+                        if self.io_dirty != 0 {
+                            self.sync_program_io(&mut cur, io, &mut pver);
+                        }
                         idx += 1;
                     }
-                    idx += 1;
-                }
-                Err(Flow::IntArith(s)) if file_top => {
-                    st = s;
-                    self.status = st;
-                    if self.opts.errexit || self.opts.posix {
-                        return Err(Flow::Exit(st));
-                    }
-                    while idx < prog.items.len() && !prog.items[idx].nl_after {
+                    Err(Flow::CmdAbort(s)) => {
+                        st = s;
+                        self.status = st;
+                        if self.opts.errexit || self.opts.posix {
+                            return Err(Flow::Exit(st));
+                        }
+                        while idx < prog.items.len() && !prog.items[idx].nl_after {
+                            idx += 1;
+                        }
                         idx += 1;
                     }
-                    idx += 1;
+                    Err(Flow::IntArith(s)) if file_top => {
+                        st = s;
+                        self.status = st;
+                        if self.opts.errexit || self.opts.posix {
+                            return Err(Flow::Exit(st));
+                        }
+                        while idx < prog.items.len() && !prog.items[idx].nl_after {
+                            idx += 1;
+                        }
+                        idx += 1;
+                    }
+                    Err(Flow::IntArith(s)) => return Err(Flow::Exit(s)),
+                    Err(e) => return Err(e),
                 }
-                Err(Flow::IntArith(s)) => return Err(Flow::Exit(s)),
-                Err(e) => return Err(e),
             }
-        }
-        Ok(st)
+            Ok(st)
+        })();
+        self.in_file_top = prev_file_top;
+        out
     }
 
     /// Run a script source string (used by -c, stdin, traps, tests).
@@ -2052,7 +2084,7 @@ impl Shell {
         }
         flush_out();
         let n = cmds.len();
-        let lastpipe = self.opts.lastpipe;
+        let lastpipe = self.opts.lastpipe && !self.opts.monitor;
         // the stages run at the same time (see builtins::Window: deferred `read` hand-back)
         builtins::hand_off_pipeline(io);
         if n == 2 && !lastpipe && !self.opts.pipefail && crate::fast::enabled() && !self.opts.xtrace {
@@ -2216,6 +2248,10 @@ impl Shell {
         let r = match cmd {
             Command::Simple(sc) => self.run_simple(sc, io),
             Command::FuncDef(name, body, src) => {
+                if self.funcs.get(name).is_some_and(|e| e.readonly) {
+                    self.errf(io, format_args!("{}: readonly function", name));
+                    return Ok((1, false));
+                }
                 let def_source = Arc::from(self.current_source());
                 let exported = self.funcs.get(name).is_some_and(|e| e.exported);
                 self.funcs.insert(
@@ -2226,6 +2262,7 @@ impl Shell {
                         src: src.clone(),
                         def_source,
                         exported,
+                        readonly: false,
                     }),
                 );
                 Ok(0)
@@ -2252,7 +2289,21 @@ impl Shell {
                 self.io_dirty &= !4;
                 handled = matches!(c, Compound::Brace(_) | Compound::If(..) | Compound::While(..)
                     | Compound::For(..) | Compound::ArithFor(..) | Compound::Case(..));
-                let r = self.run_compound(c, &io2);
+                let mut r = self.run_compound(c, &io2);
+                if !redirs.is_empty()
+                    && self.in_file_top
+                    && self.subshell == 0
+                    && matches!(c, Compound::Brace(_))
+                    && self.opts.errexit
+                    && self.traps.contains_key("EXIT")
+                {
+                    if let Err(Flow::Exit(s)) = r {
+                        self.status = s;
+                        if let Some(code) = self.run_exit_trap(&io2) {
+                            r = Err(Flow::Exit(code));
+                        }
+                    }
+                }
                 drop(io2);
                 let inner_moved = self.moved_closed;
                 self.moved_closed = if matches!(c, Compound::Subshell(_)) {
@@ -2520,7 +2571,18 @@ impl Shell {
         self.arith_eval_result(r, io)
     }
 
+    pub fn flush_arith_warns(&mut self, io: &Io) {
+        if let Some(warns) = self.rare.as_deref_mut().and_then(|r| {
+            if r.arith_warns.is_empty() { None } else { Some(std::mem::take(&mut r.arith_warns)) }
+        }) {
+            for w in warns {
+                self.errmsg(io, &w);
+            }
+        }
+    }
+
     fn arith_eval_result(&mut self, res: Result<i64, String>, io: &Io) -> R<Option<i64>> {
+        self.flush_arith_warns(io);
         match res {
             Ok(v) => Ok(Some(v)),
             Err(e) => {
@@ -2549,7 +2611,9 @@ impl Shell {
                 &owned
             }
         };
-        match crate::arith::eval(s, self) {
+        let res = crate::arith::eval(s, self);
+        self.flush_arith_warns(io);
+        match res {
             Ok(v) => Ok(v),
             Err(e) => {
                 self.errmsg(io, &e);
@@ -2588,9 +2652,25 @@ impl Shell {
 
     fn eval_cond(&mut self, e: &CondExpr, io: &Io) -> R<Option<bool>> {
         Ok(Some(match e {
-            CondExpr::And(a, b) => self.eval_cond(a, io)? == Some(true) && self.eval_cond(b, io)? == Some(true),
-            CondExpr::Or(a, b) => self.eval_cond(a, io)? == Some(true) || self.eval_cond(b, io)? == Some(true),
-            CondExpr::Not(a) => self.eval_cond(a, io)? != Some(true),
+            CondExpr::And(a, b) => match self.eval_cond(a, io)? {
+                None => return Ok(None),
+                Some(false) => false,
+                Some(true) => match self.eval_cond(b, io)? {
+                    None => return Ok(None),
+                    Some(v) => v,
+                },
+            },
+            CondExpr::Or(a, b) => match self.eval_cond(a, io)? {
+                Some(true) => true,
+                Some(false) | None => match self.eval_cond(b, io)? {
+                    None => return Ok(None),
+                    Some(v) => v,
+                },
+            },
+            CondExpr::Not(a) => match self.eval_cond(a, io)? {
+                Some(true) => false,
+                Some(false) | None => true,
+            },
             CondExpr::Word(w) => !self.expand_nosplit(w, io)?.is_empty(),
             CondExpr::Unary(op, w) => {
                 let v = self.expand_nosplit(w, io)?;
@@ -2780,8 +2860,9 @@ impl Shell {
                 && !self.funcs.contains_key("local")
             {
                 let mut st = 0;
+                let inherit = self.opts.misc_shopt.iter().any(|x| x == "localvar_inherit");
                 for (_, a) in &sc.decl_assigns {
-                    self.declare_local(&a.name);
+                    self.declare_local_inherit(&a.name, inherit);
                     if self.lookup(&a.name).map_or(false, |v| v.readonly) {
                         self.errf(io, format_args!("{}: readonly variable", a.name));
                         st = 1;
@@ -3246,7 +3327,12 @@ impl Shell {
             return Resolved::NotFound;
         }
         if let Some(p) = self.rare.as_deref().and_then(|r| r.hash_tbl.get(name)) {
-            return Resolved::Path(PathBuf::from(p));
+            let pb = PathBuf::from(p);
+            if !crate::builtins::shopt_is_enabled(&self.opts, "checkhash")
+                || find_exe_variant(&pb, self).is_some()
+            {
+                return Resolved::Path(pb);
+            }
         }
         if applets::has(name) && !applets::path_first(name) && std::env::var_os("FLASH_SH_NO_APPLETS").is_none() {
             return Resolved::Applet;
@@ -3421,7 +3507,30 @@ impl Shell {
         clear_env: bool,
         arg0_override: Option<&str>,
     ) -> R<i32> {
-        let mut cmd = match self.build_resolved_opts(argv, temps, self.resolve_command(&argv[0]), clear_env, arg0_override) {
+        let checkhash = crate::builtins::shopt_is_enabled(&self.opts, "checkhash");
+        let stale_hash = checkhash
+            && !argv[0].contains('/')
+            && !(path::IS_WIN && argv[0].contains('\\'))
+            && self
+                .rare
+                .as_deref()
+                .and_then(|r| r.hash_tbl.get(&argv[0]))
+                .map_or(false, |p| find_exe_variant(std::path::Path::new(p), self).is_none());
+        if stale_hash {
+            if let Some(r) = self.rare.as_deref_mut() {
+                r.hash_tbl.remove(&argv[0]);
+            }
+        }
+        let resolved = self.resolve_command(&argv[0]);
+        if stale_hash {
+            if let Resolved::Path(ref p) = resolved {
+                self.rare
+                    .get_or_insert_with(Default::default)
+                    .hash_tbl
+                    .insert(argv[0].clone(), p.to_string_lossy().into_owned());
+            }
+        }
+        let mut cmd = match self.build_resolved_opts(argv, temps, resolved, clear_env, arg0_override) {
             Ok(c) => c,
             Err((code, msg)) => {
                 if code == 127
@@ -3487,6 +3596,9 @@ impl Shell {
                     self.expand_heredoc(&w, &out)?
                 } else {
                     let mut s = self.expand_nosplit(&r.target, &out)?;
+                    if let Some(z) = s.find('\0') {
+                        s.truncate(z);
+                    }
                     s.push('\n');
                     s
                 };
@@ -3971,11 +4083,11 @@ impl Shell {
 thread_local! {
     /// emptied function-local variable tables, reused by call_function
     static FRAME_POOL: std::cell::RefCell<Vec<HashMap<String, Var>>> = const { std::cell::RefCell::new(Vec::new()) };
-    /// small MRU cache for `[[ =~ ]]` compiled regexes (avoids recompiling inside loops)
-    static COND_RE_CACHE: std::cell::RefCell<Vec<(String, bool, Option<regex::Regex>)>> = const { std::cell::RefCell::new(Vec::new()) };
+    /// small MRU cache for `[[ =~ ]]` compiled regexes (avoids recompiling and preserves DFA cache via Rc)
+    static COND_RE_CACHE: std::cell::RefCell<Vec<(String, bool, Option<std::rc::Rc<regex::Regex>>)>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 
-fn cond_regex_get(raw: &str, nocase: bool) -> Option<regex::Regex> {
+fn cond_regex_get(raw: &str, nocase: bool) -> Option<std::rc::Rc<regex::Regex>> {
     COND_RE_CACHE.with(|c| {
         let mut cache = c.borrow_mut();
         if let Some(pos) = cache.iter().position(|(k, nc, _)| *nc == nocase && k == raw) {
@@ -3987,7 +4099,7 @@ fn cond_regex_get(raw: &str, nocase: bool) -> Option<regex::Regex> {
         }
         let pat = crate::applets::grep::ere_to_rust(raw);
         let src = if nocase { format!("(?i){}", pat) } else { pat };
-        let compiled = regex::Regex::new(&src).ok();
+        let compiled = regex::Regex::new(&src).ok().map(std::rc::Rc::new);
         if cache.len() >= 16 {
             cache.pop();
         }
@@ -4491,7 +4603,19 @@ impl crate::arith::ArithEnv for Shell {
         }
         match idx {
             None => self.set_var_int(name, v),
-            Some(i) => self.set_elem(name, &i.to_string(), i, v.to_string()),
+            Some(i) => {
+                if self.has_nref {
+                    let resolved = self.resolve_ref(name).into_owned();
+                    if resolved.contains('[') {
+                        self.rare
+                            .get_or_insert_with(Default::default)
+                            .arith_warns
+                            .push(err_bad_sub(&resolved, None));
+                        return Ok(());
+                    }
+                }
+                self.set_elem(name, &i.to_string(), i, v.to_string())
+            }
         }
     }
     fn nounset(&self) -> bool {

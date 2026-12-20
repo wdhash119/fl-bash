@@ -1,42 +1,40 @@
-# fl-bash (`flash-sh`)
+# fl-bash（`flash-sh`）
 
 [![CI](https://github.com/LarryE135/fl-bash/actions/workflows/ci.yml/badge.svg)](https://github.com/LarryE135/fl-bash/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/LarryE135/fl-bash)](https://github.com/LarryE135/fl-bash/releases)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](./LICENSE)
 
-**English** | [简体中文](./README.zh.md)
+**简体中文** | [English](./README.en.md)
 
-A small, self-contained, **Windows-first Bash-compatible shell** (`flash-sh`) written in Rust for non-interactive CLI & AI agent tool execution — with **no Git Bash, WSL, or MSYS2 dependency**.
+一个轻量、单文件、**Windows 优先的 Rust Bash 兼容 Shell 解释器**（`flash-sh`），专为非交互式 CLI 与 AI Agent 工具调用打造——**无需安装 Git Bash、WSL 或 MSYS2**。
 
-Built as the open-source native shell interpreter behind the `fl-bash` plugin in [LarryE135/dsh-flash-presets](https://github.com/LarryE135/dsh-flash-presets) (DeepSeek Harness).
-
----
-
-## Highlights
-
-- **Single static binary (~1.89 MiB)**: Only **17** normal Rust crate dependencies on `x86_64-pc-windows-gnu` (all permissive MIT / Apache-2.0 / Unlicense; zero uutils, ICU4X, MinGW runtime DLLs, or network DLLs).
-  - Standard stable release build (`cargo build --release`): ~2.3 MB
-  - Nightly `build-std` size-optimized build (`BUILD_STD=1 ./build-dist.sh`): **1.89 MiB** (`1,986,560 B` in `v1.0.9`)
-- **Bash-compatible subset**: pipelines, redirections, heredocs & here-strings, process substitution `<(cmd)`, command substitution `$(...)`, parameter expansion (`${var:-x}`, `${#v}`, `${v%x}`, `${v//a/b}`, `${v:1:2}`), arithmetic `$((...))`, indexed & associative arrays, functions & `local`, `[[ ]]` with `=~`, `trap`, `set -euo pipefail`, `shopt`, `read` (peek + deferred-drain without over-reading pipes/files), `mapfile` / `readarray`, `eval`, `source`, `getopts`, `time`.
-- **All-in-process built-in applets** (zero subprocess overhead for standard text/file pipelines):
-  - Text & stream: `sed` (`regex::bytes` + iterative heap-stack backref VM, GBK/raw-byte safe), `awk` / `gawk` (POSIX + common gawk extensions, raw-byte / GBK safe), `grep` / `egrep` / `fgrep`, `jq` (1.7 subset, 181/181 tests), `diff` (Myers), `sort` (Schwartzian key sort), `uniq`, `cut`, `tr`, `wc`, `head`, `tail`, `tac`, `paste`, `comm`, `nl`, `fold`, `join`, `split`, `od`, `shuf`, `cat`, `tee`, `seq`, `expr`, `yes`, `rev`, `column`, `strings`, `hexdump`, `xxd`, `dos2unix` / `unix2dos`, `patch` (unified, context and normal diffs).
-  - Filesystem & system: `ls`, `find`, `xargs`, `cp`, `mv`, `rm`, `mkdir`, `rmdir`, `touch`, `ln`, `realpath`, `basename`, `dirname`, `cygpath`, `mktemp`, `du`, `cmp`, `base64`, `md5sum`, `sha256sum`, `date` (GNU `-d` & IANA `TZ`), `sleep`, `env`, `printenv`, `uname`, `whoami`, `nproc`, `timeout`, plus `stat`, `readlink`, `chmod`, `chown`, `chgrp`, `install`, `tree`, `file`, `hostname`, `uptime`, `free`, `df` and the reporting tools `ps`, `pgrep`, `pkill`, `lsof`, `netstat`, `nc` (90 applets in total).
-  - Interpretation, encodings & compression: `bc` (arbitrary-precision desk calculator with the `-l` math library), `iconv` (UTF-8/16/32, UCS-2, Latin-1, CP1252/CP437/CP850, ASCII), `gzip` / `gunzip` / `zcat` and `zip` / `unzip`, all on a self-written CRC32 + DEFLATE/inflate (no compression crate).
-- **Windows-first ergonomics & process isolation**:
-  - Automatic POSIX/Windows path bridging (`/c/x` ↔ `C:\x`, `~`, `/tmp`, `/dev/null`, `/dev/zero`, `/dev/urandom`).
-  - Windows Job Object process-tree cleanup on `--timeout`, Ctrl+C, or parent death (zero orphan grandchildren).
-  - Pre-warmed one-shot worker mode (`--standby`, with `FSHR` readiness handshake + `FSH1` frame protocol and stdin redirected to `NUL` / `/dev/null`) to cut repeated Windows cold-start latency while preserving full per-command OS process isolation.
-- **Behaviour checked against GNU on a real machine**: the new applets were compared byte for byte with WSL Debian's coreutils, util-linux, procps, gzip, zip/unzip, patch, GNU diffutils and glibc `iconv`, including exit statuses of every error path tested. Remaining differences are stated in the README and the changelog instead of being papered over: `chmod`/`chown`/`chgrp` map onto Windows ACLs, `df` names drives and has no POSIX inodes, `free`/`uptime` have no page cache or load average on Windows, `ps`/`lsof` can only read what the API exposes, `iconv` refuses code pages it does not carry (GBK, GB18030, Shift_JIS, Big5, KOI8-R), `bc` runtime messages carry `adr=0` rather than a bytecode address, and `gzip` emits fixed-Huffman DEFLATE, so its output is interchangeable with GNU gzip but not byte-identical.
+本项目是 [LarryE135/dsh-flash-presets](https://github.com/LarryE135/dsh-flash-presets)（DeepSeek Harness）中 `fl-bash` 插件底层解释器 `flash-sh.exe` 的开源仓库。
 
 ---
 
-## Performance (Windows x64)
+## 核心特性
 
-Measured on Windows x64 comparing standalone `flash-sh.exe` (`1.0.0` / `0.1.9` engine) against `cmd.exe`, `gitbash -c`, `gitbash -lc`, and `pwsh -NoProfile`:
+- **单文件静态产物（约 1.94 MiB）**：`x86_64-pc-windows-gnu` 目标仅静态链接 **17 个**宽松许可（MIT / Apache-2.0 / Unlicense）Rust crate，零 uutils / ICU4X / MinGW 运行时 DLL，也不链接任何网络 DLL。
+  - 标准 stable 构建（`cargo build --release`）：约 2.4 MB
+  - Nightly `build-std` 体积优化构建（`BUILD_STD=1 ./build-dist.sh`）：**1.94 MiB**（`v1.0.10` 实测 `2,038,272 B`）
+- **高兼容 Bash 语法子集**：管道、重定向、Heredoc 与 Here-string、进程替换 `<(cmd)`、命令替换 `$(...)`、参数展开（`${var:-x}` / `${#v}` / `${v%x}` / `${v//a/b}` / `${v:1:2}` / `${v@a}`）、算术展开 `$((...))`、索引与关联数组、函数与 `local` / `readonly -f` / `export -f`、`[[ ]]` 与 `=~` 正则、`trap`、`set -euo pipefail`、`shopt`、`read`（无过读管道/文件）、`mapfile` / `readarray`、`eval`、`source`、`getopts`、`time`。
+- **全内置就地执行 Applet**（常用文本/文件管道不再反复创建子进程，含 `xargs`/`find -exec` 进程内快路径）：
+  - 文本与流处理：`sed`（`regex::bytes` + 迭代堆栈回溯 VM，支持 GNU `F` 与 GBK/原始字节安全）、`awk` / `gawk`（POSIX + `BEGINFILE`/`ENDFILE`/`ERRNO`/`gensub`/`strtonum`/`patsplit`/`asort`/`asorti`/`IGNORECASE` 等常用 gawk 扩展，原地追加无二次退化，原始字节/GBK 安全）、`grep` / `egrep` / `fgrep`、`jq`（1.7 子集，哈希宽对象索引，181/181 用例通过）、`diff`（线性空间 Myers）、`sort`（多线程并行与最小堆流式 `-m`）、`uniq`、`cut`、`tr`、`wc`、`head`、`tail`、`tac`、`paste`、`comm`、`nl`、`fold`、`join`、`split`、`od`、`shuf`、`cat`、`tee`、`seq`、`expr`、`yes`。
+  - 文件系统与系统工具：`ls`、`find`、`xargs`（Windows UTF-16 命令行预算自动分批）、`cp`、`mv`（含 `--backup`）、`rm`、`mkdir`、`rmdir`、`touch`、`ln`、`realpath`、`basename`、`dirname`、`cygpath`、`mktemp`、`du`、`cmp`、`base64`、`md5sum`、`sha256sum`、`date`（支持 GNU `-d` 与 IANA `TZ`）、`sleep`、`env`、`printenv`、`uname`、`whoami`、`nproc`、`timeout`。
+- **Windows 优先体验与进程隔离**：
+  - 自动双向路径转换（`/c/x` ↔ `C:\x`、`~`、`/tmp`、`/dev/null`、`/dev/zero`、`/dev/urandom`）。
+  - Windows Job Object 整树回收：`--timeout` 超时、Ctrl+C 或父进程退出时自动清理全部子孙进程，零孤儿残留。
+  - 预热待命单次执行模式（`--standby`：`FSHR` 就绪握手 + `FSH1` 帧协议，并将命令 stdin 重定向到 `NUL` / `/dev/null`），在保持每条命令独立 OS 进程隔离的前提下显著压低 Windows 冷启动开销。
 
-### Startup & Memory
+---
 
-| Shell | Cold Start | Min | Startup RAM | `grep 23MB` Peak RAM |
+## Windows x64 实测性能
+
+在 Windows x64 上与 `cmd.exe`、`gitbash -c`、`gitbash -lc`、`pwsh -NoProfile` 实测对比：
+
+### 一、启动与内存
+
+| Shell | 冷启动 | 最小 | 启动内存 | `grep 23MB` 峰值内存 |
 |---|---:|---:|---:|---:|
 | **`flash-sh`** | **14.4 ms** | **12.5 ms** | **5.3 MB** | **5.6 MB** |
 | `cmd.exe` | 14.3 ms | 13.0 ms | — | — |
@@ -44,41 +42,41 @@ Measured on Windows x64 comparing standalone `flash-sh.exe` (`1.0.0` / `0.1.9` e
 | `pwsh -NoProfile` | 350.6 ms | 335.3 ms | 80.7 MB | 265.2 MB |
 | `gitbash -lc` | 385.4 ms | 354.5 ms | 13.2 MB | 13.3 MB |
 
-### Single-Call Workloads (Median ms)
+### 二、12 项负载（单次调用，中位 ms）
 
-| Workload | `flash-sh` | `gitbash -c` | `gitbash -lc` | `pwsh` | vs `gitbash -lc` | vs `pwsh` |
+| 负载 | `flash-sh` | `gitbash -c` | `gitbash -lc` | `pwsh` | 相对 `gitbash -lc` | 相对 `pwsh` |
 |---|---:|---:|---:|---:|---:|---:|
-| Empty command | **14.4** | 49.5 | 385.4 | 350.6 | 26.8× | 24.3× |
+| 空命令 | **14.4** | 49.5 | 385.4 | 350.6 | 26.8× | 24.3× |
 | `grep -c` 23 MB | **33.8** | 84.0 | 410.3 | 1499.6 | 12.1× | 44.4× |
 | `wc -l` 23 MB | **33.2** | 99.2 | 424.8 | 2543.4 | 12.8× | 76.6× |
-| CSV sum 300k rows | **102.1** | 110.7 | 476.8 | 1631.1 | 4.7× | 16.0× |
-| Sort 100k integers | **30.4** | 138.6 | 469.6 | 844.4 | 15.4× | 27.8× |
-| Recursive `find` 3k files | 121.0 | 113.9 | 466.6 | 379.9 | 3.9× | 3.1× |
-| `git log` 50 commits | **72.3** | 126.9 | 496.5 | 419.5 | 6.9× | 5.8× |
-| Shell loop 10k iters | **18.4** | 98.5 | 418.6 | 301.9 | 22.8× | 16.4× |
+| CSV 求和 30 万行 | **102.1** | 110.7 | 476.8 | 1631.1 | 4.7× | 16.0× |
+| 排序 10 万整数 | **30.4** | 138.6 | 469.6 | 844.4 | 15.4× | 27.8× |
+| 递归找 3000 文件 | 121.0 | 113.9 | 466.6 | 379.9 | 3.9× | 3.1× |
+| `git log` 50 条 | **72.3** | 126.9 | 496.5 | 419.5 | 6.9× | 5.8× |
+| Shell 循环 1 万次 | **18.4** | 98.5 | 418.6 | 301.9 | 22.8× | 16.4× |
 | `base64` 23 MB | **80.4** | 122.9 | 454.3 | 305.5 | 5.7× | 3.8× |
-| `cat` 23 MB byte count | **23.3** | 101.7 | 475.6 | 364.5 | 20.4× | 15.6× |
-| `sed` replace 300k rows | **45.8** | 259.2 | 570.1 | 3145.0 | 12.4× | 68.7× |
-| Spawn Python child | **60.0** | 94.5 | 431.7 | 364.5 | 7.2× | 6.1× |
+| `cat` 23 MB 计字节 | **23.3** | 101.7 | 475.6 | 364.5 | 20.4× | 15.6× |
+| `sed` 替换 30 万行 | **45.8** | 259.2 | 570.1 | 3145.0 | 12.4× | 68.7× |
+| 启动 Python 子进程 | **60.0** | 94.5 | 431.7 | 364.5 | 7.2× | 6.1× |
 
-### End-to-End DSH Tool Wait Time (with `--standby` warm pool in `fl-bash`)
+### 三、DSH 工具层端到端等待耗时（配合 `fl-bash` 插件 `--standby` 预热池）
 
-| Task | `fl_bash` tool | `gitbash` (via pwsh tool) | `pwsh` tool |
+| 任务 | `fl_bash` 工具 | `gitbash`（经 pwsh 工具） | `pwsh` 工具 |
 |---|---:|---:|---:|
-| `echo` | **39 ms** (min **3 ms**) | 871 ms | 559 ms |
+| `echo` | **39 ms**（最小 **3 ms**） | 871 ms | 559 ms |
 | `grep 23MB` | **24 ms** | 886 ms | 1679 ms |
 | `find 3000` | **114 ms** | 937 ms | 607 ms |
 | `git log 50` | **61 ms** | 964 ms | 666 ms |
 
 ---
 
-## Quick Start
+## 快速开始
 
-### Download Prebuilt Binary (Windows x64)
+### 下载预编译二进制（Windows x64）
 
-For MCP clients, download `fl-bash-mcp-1.0.9-win32-x64.zip` from [GitHub Releases](https://github.com/LarryE135/fl-bash/releases) and follow the included README (Node.js 22.15+). For standalone use, no Node.js runtime is needed.
+如需接入 MCP，请从 [GitHub Releases](https://github.com/LarryE135/fl-bash/releases) 下载 `fl-bash-mcp-1.0.10-win32-x64.zip`，按照包内 README 配置（需要 Node.js 22.15+）。独立运行解释器无需 Node.js。
 
-Download `flash-sh.exe` or `flash-sh-1.0.9-win32-x64.zip` from [GitHub Releases](https://github.com/LarryE135/fl-bash/releases), verify the SHA-256 checksum (`SHA256SUMS.txt`), and run directly:
+前往 [GitHub Releases](https://github.com/LarryE135/fl-bash/releases) 下载 `flash-sh.exe` 或 `flash-sh-1.0.10-win32-x64.zip`，核对 `SHA256SUMS.txt` 后即可直接运行：
 
 ```powershell
 .\flash-sh.exe --version
@@ -86,74 +84,74 @@ Download `flash-sh.exe` or `flash-sh-1.0.9-win32-x64.zip` from [GitHub Releases]
 .\flash-sh.exe --timeout 5 -c 'seq 1 5 | awk "{s+=\$1} END{print s}"'
 ```
 
-### Use Inside DeepSeek Harness (DSH)
+### 在 DeepSeek Harness（DSH）中使用
 
-The DSH plugin wrapper (`fl-bash`, including the command approval classifier, `StandbyPool`, and output spill management) is maintained and distributed in [LarryE135/dsh-flash-presets](https://github.com/LarryE135/dsh-flash-presets) (`plugins/flash-sh/`).
+DSH 插件封装层（`fl-bash`，包含安全审批分类器、`StandbyPool` 待命池与大输出溢写管理）维护并发布于 [LarryE135/dsh-flash-presets](https://github.com/LarryE135/dsh-flash-presets)（`plugins/flash-sh/`）。
 
 ---
 
-## Building from Source
+## 从源码构建
 
-### Standard Build (Stable Rust)
+### 标准构建（Stable Rust）
 
 ```bash
-# Native host build
+# 本机构建
 cargo build --release --locked
 
-# Windows x64 GNU build (~2.3 MB)
+# Windows x64 GNU 构建（约 2.4 MB）
 cargo build --release --locked --target x86_64-pc-windows-gnu
 ```
 
-### Size-Optimized Release Build (Nightly + `rust-src`, ~1.65 MB)
+### 体积优化发行构建（Nightly + `rust-src`，约 1.94 MiB）
 
 ```bash
-# Requires: rustup toolchain install nightly-x86_64-pc-windows-gnu --component rust-src
+# 需安装：rustup toolchain install nightly-x86_64-pc-windows-gnu --component rust-src
 BUILD_STD=1 ./build-dist.sh x86_64-pc-windows-gnu
 ```
 
-See [build-dist.sh](./build-dist.sh) and [env.sh.example](./env.sh.example) for cross-compilation flags and path-remapping (`--remap-path-prefix`) options that strip host paths from the final binary.
+交叉编译参数与构建机路径去敏（`--remap-path-prefix`）详见 [build-dist.sh](./build-dist.sh) 与 [env.sh.example](./env.sh.example)。
 
 ---
 
-## Testing
+## 运行测试
 
-See the [edge-case suite](tests/compat-edge/README.md) for differential tests of script files, `-c`, CLI flags and the one-shot standby protocol, and [docs/compat/README.md](docs/compat/README.md) for the `v1.0.9` compatibility status, sanitized baseline logs, remaining diffs, and cross-device testing guide.
+脚本文件、`-c`、CLI 参数和单次预热协议的差分与回归测试，见[边界测试说明](tests/compat-edge/README.md)；`v1.0.10` 全套件兼容性实测情况、脱敏日志、剩余差异与跨设备续测指南见 [docs/compat/README.md](docs/compat/README.md)。
 
 ```bash
-# Rust unit & regression tests
+# Rust 单元与回归测试
 cargo test --release --locked
 
-# Built-in jq test suite (181 cases)
+# 内置 jq 测试集（181 项）
 python tests/jq/run.py target/release/flash-sh
 
-# Windows-specific tests (path conversion, PATHEXT, Job Object kill tree)
+# Windows 专项测试（路径转换、PATHEXT、Job Object 杀进程树）
 python tests/windows/wintest.py target/release/flash-sh.exe
 
-# Linux process-isolation & timeout tests
+# Linux 进程隔离与超时测试
 bash tests/process/run.sh ./target/release/flash-sh
 
-# Bash conformance suite (vs bash / Git Bash)
+# Bash 一致性对照测试（对比 bash / Git Bash）
 python tests/conformance/run.py target/release/flash-sh --ref /bin/bash
 
-# Full Windows differential suite & benchmarks (PowerShell 5.1 / 7)
+# Windows 完整差分与基准套件（PowerShell 5.1 / 7）
 pwsh -File winsuite/run.ps1 -FlashSh target/release/flash-sh.exe -NoBench
 ```
 
 ---
 
-## Directory Layout
+## 目录结构
 
-- `src/` — Rust shell engine (`shell.rs`, `parser.rs`, `ast.rs`, `expand.rs`, `pattern.rs`, `builtins.rs`, `arith.rs`, `path.rs`, `proc.rs`, `fast.rs`, `jobs.rs`, `timeout.rs`, `main.rs`, `tests.rs`) and in-process built-in applets (`src/applets/`)
-- `tests/` — conformance, `jq`, Windows, `awk`, arithmetic, process-tree, and `read`-fuzz test suites
-- `winsuite/` & `winsuite-src/` — Windows differential test corpus and benchmark runner
-- `bench/` — startup, throughput, and binary-size profiling scripts
-- `docs/` — architecture and optimization notes (note: Stage 1 doc describes the initial design before `0.1.7` replaced uutils with self-written applets)
-- `.github/workflows/ci.yml` — Linux & Windows CI build and test matrix
+- `src/` — Rust Shell 引擎（`shell.rs`、`parser.rs`、`ast.rs`、`expand.rs`、`pattern.rs`、`builtins.rs`、`arith.rs`、`path.rs`、`proc.rs`、`fast.rs`、`jobs.rs`、`timeout.rs`、`main.rs`、`tests.rs`）与内置 Applet（`src/applets/`）
+- `tests/` — 一致性、`jq`、Windows、`awk`、算术报错、进程树与 `read` 模糊测试集
+- `winsuite/` 与 `winsuite-src/` — Windows 差分用例库与基准脚本
+- `bench/` — 启动耗时、吞吐与二进制体积分析脚本
+- `docs/` — 架构与性能优化笔记（注：阶段 1 笔记写于 `0.1.7` 去 uutils 重构之前，保留作设计演进参考）
+- `.github/workflows/ci.yml` — Linux 与 Windows 自动构建测试矩阵
 
 ---
 
-## License & Third-Party Notices
+## 许可与声明
 
-- `flash-sh` is licensed under the [MIT License](./LICENSE).
-- See [NOTICE](./NOTICE), [THIRD_PARTY_LICENSES.md](./THIRD_PARTY_LICENSES.md), and [THIRD_PARTY_LICENSE_TEXTS.txt](./THIRD_PARTY_LICENSE_TEXTS.txt) for the complete list and license texts of all 18 statically linked crates in the Windows x64 binary.
-- See [SECURITY.md](./SECURITY.md) for the process-isolation model and vulnerability reporting, and [CHANGELOG.md](./CHANGELOG.md) for release history.
+- `flash-sh` 采用 [MIT License](./LICENSE) 开源。
+- Windows x64 静态产物包含的全部 18 个第三方 crate 清单与完整许可文本见 [NOTICE](./NOTICE)、[THIRD_PARTY_LICENSES.md](./THIRD_PARTY_LICENSES.md) 与 [THIRD_PARTY_LICENSE_TEXTS.txt](./THIRD_PARTY_LICENSE_TEXTS.txt)。
+- 进程隔离边界与漏洞上报见 [SECURITY.md](./SECURITY.md)，版本演进记录见 [CHANGELOG.md](./CHANGELOG.md)。

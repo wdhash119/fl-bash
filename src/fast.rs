@@ -68,15 +68,15 @@ pub fn try_run_stateless(argv: &[String], cwd: &Path, tz: Option<&str>, io: &Io)
         "cat" => Some(text::cat(args, io, cwd)),
         "head" => Some(text::head(args, io, cwd)),
         "tail" => Some(text::tail(args, io, cwd)),
-        "wc" => Some(text::wc_with_locale(args, io, cwd, tz == Some("C"))),
+        "wc" => Some(text::wc_with_ctx(args, io, cwd, tz)),
         "sort" => Some(text::sort(args, io, cwd)),
-        "uniq" => Some(text::uniq_with_locale(args, io, cwd, tz == Some("C"))),
+        "uniq" => Some(text::uniq_with_ctx(args, io, cwd, tz)),
         "cut" => Some(text::cut_with_locale(args, io, cwd, tz == Some("C"))),
         "tr" => Some(text::tr(args, io)),
         "tee" => Some(text::tee(args, io, cwd)),
         "tac" => Some(text::tac(args, io, cwd)),
         "paste" => Some(text::paste(args, io, cwd)),
-        "comm" => Some(text::comm(args, io, cwd)),
+        "comm" => Some(text::comm_with_locale(args, io, cwd, tz)),
         "nl" => Some(text::nl_with_locale(args, io, cwd, tz == Some("C"))),
         "fold" => Some(text::fold(args, io, cwd)),
         "join" => Some(text::join(args, io, cwd)),
@@ -84,7 +84,7 @@ pub fn try_run_stateless(argv: &[String], cwd: &Path, tz: Option<&str>, io: &Io)
         "shuf" => Some(text::shuf(args, io, cwd)),
         "base64" => Some(text::base64(args, io, cwd)),
         "od" => Some(text::od(args, io, cwd)),
-        "seq" => Some(text::seq(args, io)),
+        "seq" => Some(text::seq_with_locale(args, io, tz == Some(","))),
         "expr" => Some(text::expr_with_locale(args, io, tz == Some("C"))),
         "basename" => Some(text::basename_with_posix(args, io, tz == Some("P"))),
         "dirname" => Some(text::dirname_with_posix(args, io, tz == Some("P"))),
@@ -145,13 +145,53 @@ fn merged_env(sh: &Shell, temps: &[(String, String)]) -> Vec<(String, String)> {
     env
 }
 
+fn shell_locale_cat(sh: &Shell, cat: &str, temps: &[(String, String)]) -> Option<String> {
+    for k in ["LC_ALL", cat, "LANG"] {
+        if let Some((_, v)) = temps.iter().rev().find(|(tk, _)| tk == k) {
+            if !v.is_empty() {
+                return Some(v.clone());
+            }
+        } else if let Some(v) = sh.get_str(k) {
+            if !v.is_empty() {
+                return Some(v);
+            }
+        }
+    }
+    None
+}
+
 pub fn applet_ctx(sh: &Shell, name: &str, temps: &[(String, String)]) -> Option<String> {
     match name {
         "date" | "touch" => sh.get_exported("TZ", temps).or_else(|| sh.get_str("TZ")),
         "du" => ["DU_BLOCK_SIZE", "BLOCK_SIZE", "BLOCKSIZE"].iter().find_map(|k| {
             temps.iter().rev().find(|(tk, _)| tk == k).map(|(_, v)| v.clone()).or_else(|| sh.get_str(k))
         }),
-        "wc" | "sed" | "uniq" | "find" | "expr" | "cut" | "nl" => {
+        "wc" => {
+            let c = sh.is_c_locale(temps);
+            let p = temps.iter().any(|(k, _)| k == "POSIXLY_CORRECT") || sh.get_str("POSIXLY_CORRECT").is_some();
+            match (c, p) {
+                (true, true) => Some("CP".to_string()),
+                (true, false) => Some("C".to_string()),
+                (false, true) => Some("P".to_string()),
+                (false, false) => None,
+            }
+        }
+        "uniq" => {
+            let loc = shell_locale_cat(sh, "LC_CTYPE", temps);
+            text::uniq_locale_ctx(loc.as_deref())
+        }
+        "seq" => {
+            let loc = shell_locale_cat(sh, "LC_NUMERIC", temps);
+            if text::is_comma_decimal_locale(loc.as_deref()) { Some(",".to_string()) } else { None }
+        }
+        "comm" => {
+            let loc = shell_locale_cat(sh, "LC_COLLATE", temps);
+            match loc.as_deref() {
+                None | Some("C") | Some("POSIX") | Some("C.UTF-8") | Some("C.utf8") => None,
+                Some(s) => Some(s.to_string()),
+            }
+        }
+        "sed" | "find" | "expr" | "cut" | "nl" => {
             if sh.is_c_locale(temps) { Some("C".to_string()) } else { None }
         }
         "ls" | "basename" | "dirname" => {

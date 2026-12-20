@@ -65,6 +65,66 @@ fn parse_delim_val(v: &str) -> char {
     }
 }
 
+/// Conservative UTF-16 code-unit cost of one argument as encoded by Windows `CreateProcessW`
+/// (leading space separator + optional quotes + backslash/quote escapes).
+fn win_arg_utf16_len(s: &str) -> usize {
+    let mut n = 1usize;
+    let needs_quote = s.is_empty() || s.bytes().any(|b| matches!(b, b' ' | b'\t' | b'"'));
+    if needs_quote {
+        n += 2;
+    }
+    let mut bs = 0usize;
+    for ch in s.chars() {
+        n += ch.len_utf16();
+        if ch == '\\' {
+            bs += 1;
+        } else {
+            if ch == '"' {
+                n += bs + 1;
+            }
+            bs = 0;
+        }
+    }
+    if needs_quote {
+        n += bs;
+    }
+    n
+}
+
+/// Platform safe upper bound on command-line length.
+/// - Windows: `CreateProcessW` hard limit is 32,767 UTF-16 code units; reserve wrapper + safety margin.
+/// - Unix: GNU xargs default cap of 128 KiB minus current environment bytes and headroom.
+fn os_arg_limits() -> (usize, usize) {
+    if crate::path::IS_WIN {
+        let exe_u16 = std::env::current_exe()
+            .ok()
+            .map(|p| win_arg_utf16_len(&p.to_string_lossy()))
+            .unwrap_or(260);
+        // Reserve exe + `-c "$@" flash-sh` + generous headroom for potential shebang interpreter expansion
+        let overhead = exe_u16 + 64 + 1024;
+        let win_max = 32_700usize.saturating_sub(overhead).max(4096);
+        (win_max, win_max)
+    } else {
+        let env_bytes: usize = std::env::vars_os()
+            .map(|(k, v)| k.len() + v.len() + 2)
+            .sum();
+        let unix_max = (128 * 1024usize).saturating_sub(env_bytes.min(96 * 1024) + 2048).max(4096);
+        (unix_max, usize::MAX)
+    }
+}
+
+fn cmd_utf16_len(argv: &[String]) -> usize {
+    if crate::path::IS_WIN {
+        argv.iter().map(|a| win_arg_utf16_len(a)).sum()
+    } else {
+        0
+    }
+}
+
+fn arg_utf16_cost(s: &str) -> usize {
+    if crate::path::IS_WIN { win_arg_utf16_len(s) } else { 0 }
+}
+
 pub fn main(args: Vec<String>) -> i32 {
     let mut i = 0;
     let mut delim: Option<char> = None;
@@ -229,21 +289,27 @@ pub fn main(args: Vec<String>) -> i32 {
         buf
     };
     let input = String::from_utf8_lossy(&raw).into_owned();
+    let (os_byte_max, os_win_max) = os_arg_limits();
+    let limit = maxs.map_or(os_byte_max, |m| m.min(os_byte_max));
     let mut st = 0;
-    let run = |argv: Vec<String>, st: &mut i32| {
+    let run = |argv: Vec<String>, st: &mut i32| -> bool {
         if trace {
             eprintln!("{}", argv.join(" "));
         }
         let r = crate::applets::find::run_cmd(&argv);
         if r == 127 || r == 126 {
             *st = r;
+            return true;
         } else if r == 255 {
+            eprintln!("xargs: {}: exited with status 255; aborting", argv.first().map_or("", String::as_str));
             *st = 124;
+            return true;
         } else if r != 0 {
             if *st == 0 {
                 *st = 123;
             }
         }
+        false
     };
     let quote_err = |qc: char| {
         let kind = if qc == '\'' { "single" } else { "double" };
@@ -261,9 +327,22 @@ pub fn main(args: Vec<String>) -> i32 {
                 break;
             }
             let argv: Vec<String> = cmd.iter().map(|c| c.replace(&r, line)).collect();
-            run(argv, &mut st);
+            let byte_len: usize = argv.iter().map(|c| c.len() + 1).sum();
+            if byte_len > limit || cmd_utf16_len(&argv) > os_win_max {
+                eprintln!("xargs: argument line too long");
+                return 1;
+            }
+            if run(argv, &mut st) {
+                break;
+            }
         }
         return st;
+    }
+    let base: usize = cmd.iter().map(|c| c.len() + 1).sum();
+    let base_u16: usize = cmd_utf16_len(&cmd);
+    if base >= limit || base_u16 > os_win_max {
+        eprintln!("xargs: argument line too long");
+        return 1;
     }
     let items: Vec<String> = match delim {
         Some(d) => {
@@ -275,7 +354,7 @@ pub fn main(args: Vec<String>) -> i32 {
         }
         None => {
             if let Some(l) = maxl {
-                // group by lines, honoring -E
+                // group by lines, honoring -E and OS/-s command-line budgets
                 let mut lines: Vec<&str> = Vec::new();
                 for ln in input.lines() {
                     if ln.trim().is_empty() {
@@ -286,18 +365,70 @@ pub fn main(args: Vec<String>) -> i32 {
                     }
                     lines.push(ln);
                 }
-                if lines.is_empty() && !noempty {
-                    run(cmd.clone(), &mut st);
-                }
-                for chunk in lines.chunks(l.max(1)) {
-                    let mut argv = cmd.clone();
-                    for ln in chunk {
-                        match split_default(ln, eof_str.as_deref()) {
-                            Ok(v) => argv.extend(v),
-                            Err(qc) => return quote_err(qc),
-                        }
+                if lines.is_empty() {
+                    if !noempty {
+                        run(cmd.clone(), &mut st);
                     }
-                    run(argv, &mut st);
+                    return st;
+                }
+                let l = l.max(1);
+                let mut li = 0;
+                while li < lines.len() {
+                    let mut argv = cmd.clone();
+                    let mut size = base;
+                    let mut u16_size = base_u16;
+                    let mut line_cnt = 0;
+                    while li < lines.len() && line_cnt < l {
+                        let parsed = match split_default(lines[li], eof_str.as_deref()) {
+                            Ok(v) => v,
+                            Err(qc) => return quote_err(qc),
+                        };
+                        let add_b: usize = parsed.iter().map(|s| s.len() + 1).sum();
+                        let add_u: usize = parsed.iter().map(|s| arg_utf16_cost(s)).sum();
+                        if line_cnt > 0 && (size + add_b > limit || u16_size + add_u > os_win_max) {
+                            break;
+                        }
+                        if line_cnt == 0 && (size + add_b > limit || u16_size + add_u > os_win_max) {
+                            // Single line exceeds budget: split item-by-item if possible
+                            let mut pk = 0;
+                            while pk < parsed.len() {
+                                let mut sub_argv = cmd.clone();
+                                let mut sub_b = base;
+                                let mut sub_u = base_u16;
+                                let mut sub_n = 0;
+                                while pk < parsed.len() {
+                                    let ib = parsed[pk].len() + 1;
+                                    let iu = arg_utf16_cost(&parsed[pk]);
+                                    if sub_b + ib > limit || sub_u + iu > os_win_max {
+                                        if sub_n == 0 {
+                                            eprintln!("xargs: argument line too long");
+                                            return 1;
+                                        }
+                                        break;
+                                    }
+                                    sub_b += ib;
+                                    sub_u += iu;
+                                    sub_argv.push(parsed[pk].clone());
+                                    pk += 1;
+                                    sub_n += 1;
+                                }
+                                if run(sub_argv, &mut st) {
+                                    return st;
+                                }
+                            }
+                            li += 1;
+                            line_cnt = 0;
+                            break;
+                        }
+                        size += add_b;
+                        u16_size += add_u;
+                        argv.extend(parsed);
+                        li += 1;
+                        line_cnt += 1;
+                    }
+                    if line_cnt > 0 && run(argv, &mut st) {
+                        return st;
+                    }
                 }
                 return st;
             }
@@ -313,30 +444,34 @@ pub fn main(args: Vec<String>) -> i32 {
         }
         return st;
     }
-    let n = maxn.unwrap_or(5000).max(1);
-    // -s: GNU counts every argument (command included) plus its terminating NUL
-    let base: usize = cmd.iter().map(|c| c.len() + 1).sum();
-    let limit = maxs.unwrap_or(usize::MAX);
-    if base >= limit {
-        eprintln!("xargs: argument line too long");
-        return 1;
-    }
+    let n = maxn.unwrap_or(usize::MAX).max(1);
+    // -s: GNU counts every argument (command included) plus its terminating NUL;
+    // on Windows also enforce CreateProcessW's 32,767 UTF-16 code-unit limit.
     let mut k = 0;
     while k < items.len() {
         let mut argv = cmd.clone();
         let mut size = base;
+        let mut u16_size = base_u16;
         let mut taken = 0;
-        while k < items.len() && taken < n && (taken == 0 || size + items[k].len() + 1 <= limit) {
-            if taken == 0 && size + items[k].len() + 1 > limit {
-                eprintln!("xargs: argument line too long");
-                return 1;
+        while k < items.len() && taken < n {
+            let ib = items[k].len() + 1;
+            let iu = arg_utf16_cost(&items[k]);
+            if size + ib > limit || u16_size + iu > os_win_max {
+                if taken == 0 {
+                    eprintln!("xargs: argument line too long");
+                    return 1;
+                }
+                break;
             }
-            size += items[k].len() + 1;
+            size += ib;
+            u16_size += iu;
             argv.push(items[k].clone());
             k += 1;
             taken += 1;
         }
-        run(argv, &mut st);
+        if run(argv, &mut st) {
+            break;
+        }
     }
     st
 }

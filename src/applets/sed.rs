@@ -62,6 +62,13 @@ enum SedRegex {
 }
 
 impl SedRegex {
+    fn captures_len(&self) -> usize {
+        match self {
+            SedRegex::Fast(f) | SedRegex::UnicodeCls(f, _) => f.utf8.captures_len(),
+            SedRegex::Backref(b) => b.num_groups + 1,
+        }
+    }
+
     fn is_match(&self, hay: &[u8]) -> Result<bool, String> {
         match self {
             SedRegex::Fast(f) => Ok(f.pick(hay).is_match(hay)),
@@ -895,6 +902,7 @@ enum Action {
     Change(Vec<u8>),
     Quit(i32, bool /* print_pattern */),
     LineNum,
+    Filename,
     Trans(Vec<(char, char)>),
     Next,
     NextAppend,
@@ -1334,6 +1342,7 @@ fn parse_cmds(chars: &[char], pos: &mut usize, ere: bool, c_locale: bool, in_blo
             'G' => Action::GetAppend,
             'x' => Action::Exchange,
             '=' => Action::LineNum,
+            'F' => Action::Filename,
             'l' => Action::List,
             'z' => Action::Zap,
             'q' | 'Q' => {
@@ -1382,16 +1391,41 @@ fn parse_cmds(chars: &[char], pos: &mut usize, ere: bool, c_locale: bool, in_blo
                 let pat = parse_delimited(chars, pos, delim)?;
                 let (repl, simple_repl) = parse_repl(chars, pos, delim)?;
                 let (mut global, mut print, mut icase, mut multiline, mut nth) = (false, false, false, false, 0usize);
+                let mut saw_num = false;
+                let mut in_num = false;
                 let mut wfile = None;
                 while *pos < chars.len() && !matches!(chars[*pos], ';' | '\n' | '\r' | '}' | '#') {
                     let fc = chars[*pos];
                     *pos += 1;
                     match fc {
-                        'g' => global = true,
-                        'p' => print = true,
-                        'i' | 'I' => icase = true,
-                        'm' | 'M' => multiline = true,
+                        'g' => {
+                            if global {
+                                return Err("multiple `g' options to `s' command".into());
+                            }
+                            global = true;
+                            in_num = false;
+                        }
+                        'p' => {
+                            if print {
+                                return Err("multiple `p' options to `s' command".into());
+                            }
+                            print = true;
+                            in_num = false;
+                        }
+                        'i' | 'I' => {
+                            icase = true;
+                            in_num = false;
+                        }
+                        'm' | 'M' => {
+                            multiline = true;
+                            in_num = false;
+                        }
                         '0'..='9' => {
+                            if saw_num && !in_num {
+                                return Err("multiple number options to `s' command".into());
+                            }
+                            saw_num = true;
+                            in_num = true;
                             nth = nth.saturating_mul(10).saturating_add((fc as u8 - b'0') as usize);
                         }
                         'w' => {
@@ -1401,14 +1435,21 @@ fn parse_cmds(chars: &[char], pos: &mut usize, ere: bool, c_locale: bool, in_blo
                             }
                             break;
                         }
-                        ' ' | '\t' => {}
+                        ' ' | '\t' => {
+                            in_num = false;
+                        }
                         _ => return Err(format!("unknown option to `s': '{}'", fc)),
                     }
+                }
+                if saw_num && nth == 0 {
+                    return Err("number option to `s' command may not be zero".into());
                 }
                 let re = if pat.is_empty() {
                     None
                 } else {
-                    Some(compile_sed_regex(&pat, ere, icase, multiline, c_locale)?)
+                    let compiled = compile_sed_regex(&pat, ere, icase, multiline, c_locale)?;
+                    validate_subst_backrefs(&repl, &compiled)?;
+                    Some(compiled)
                 };
                 Action::Subst(SubstCmd { re, repl, simple_repl, global, nth, print, wfile })
             }
@@ -1623,11 +1664,24 @@ fn expand_subst_repl_slices(parts: &[SubstRepl], caps: &[Option<(usize, usize)>]
     }
 }
 
+fn validate_subst_backrefs(repl: &[SubstRepl], re: &SedRegex) -> Result<(), String> {
+    let n = re.captures_len();
+    for p in repl {
+        if let SubstRepl::Group(g) = p {
+            if *g > 0 && *g >= n {
+                return Err(format!("invalid reference \\{} on `s' command's RHS", g));
+            }
+        }
+    }
+    Ok(())
+}
+
 fn apply_subst(cmd: &SubstCmd, pat: &mut Vec<u8>, last_re: &mut Option<SedRegex>) -> Result<bool, String> {
     let re_ref = if let Some(ref r) = cmd.re {
         *last_re = Some(r.clone());
         r.clone()
     } else if let Some(ref r) = *last_re {
+        validate_subst_backrefs(&cmd.repl, r)?;
         r.clone()
     } else {
         return Err("no previous regular expression".into());
@@ -1838,23 +1892,25 @@ fn translate_bytes(pat: &[u8], map: &[(char, char)]) -> Vec<u8> {
 // ===================================================================== stream execution
 
 struct LineSource<'a> {
-    files: Vec<Option<PathBuf>>, // None = stdin
+    files: Vec<(String, Option<PathBuf>)>, // None = stdin
     idx: usize,
     cur: Option<Box<dyn BufRead>>,
+    cur_name: String,
     sep: u8,
     binary: bool,
-    peeked: Option<(Vec<u8>, bool /* had_sep */)>,
+    peeked: Option<(Vec<u8>, bool /* had_sep */, String /* filename */)>,
     io: &'a Io,
     abort_on_read_err: bool,
     had_read_err: bool,
 }
 
 impl<'a> LineSource<'a> {
-    fn new(files: Vec<Option<PathBuf>>, sep: u8, binary: bool, stdin: Option<File>, io: &'a Io, abort_on_read_err: bool) -> Result<Self, String> {
+    fn new(files: Vec<(String, Option<PathBuf>)>, sep: u8, binary: bool, stdin: Option<File>, io: &'a Io, abort_on_read_err: bool) -> Result<Self, String> {
         let mut s = LineSource {
             files,
             idx: 0,
             cur: None,
+            cur_name: "-".to_string(),
             sep,
             binary,
             peeked: None,
@@ -1869,17 +1925,19 @@ impl<'a> LineSource<'a> {
 
     fn open_next(&mut self, mut stdin: Option<File>) -> Result<bool, String> {
         while self.idx < self.files.len() {
-            let entry = self.files[self.idx].clone();
+            let (name, entry) = self.files[self.idx].clone();
             self.idx += 1;
             match entry {
                 None => {
                     if let Some(f) = stdin.take() {
+                        self.cur_name = name;
                         self.cur = Some(Box::new(BufReader::with_capacity(64 * 1024, f)));
                         return Ok(true);
                     }
                 }
                 Some(p) => match File::open(&p) {
                     Ok(f) => {
+                        self.cur_name = name;
                         self.cur = Some(Box::new(BufReader::with_capacity(64 * 1024, f)));
                         return Ok(true);
                     }
@@ -1913,7 +1971,7 @@ impl<'a> LineSource<'a> {
                             buf.pop();
                         }
                     }
-                    self.peeked = Some((buf, had_sep));
+                    self.peeked = Some((buf, had_sep, self.cur_name.clone()));
                     return Ok(());
                 }
             }
@@ -1924,14 +1982,14 @@ impl<'a> LineSource<'a> {
         }
     }
 
-    fn next_line(&mut self) -> Result<Option<(Vec<u8>, bool, bool /* is_last */)>, String> {
+    fn next_line(&mut self) -> Result<Option<(Vec<u8>, bool, bool /* is_last */, String /* filename */)>, String> {
         let cur = match self.peeked.take() {
             Some(v) => v,
             None => return Ok(None),
         };
         self.fill_peek(None)?;
         let is_last = self.peeked.is_none();
-        Ok(Some((cur.0, cur.1, is_last)))
+        Ok(Some((cur.0, cur.1, is_last, cur.2)))
     }
 }
 
@@ -1955,6 +2013,7 @@ struct ExecState<'a> {
     hold: Vec<u8>,
     hold_had_sep: bool,
     line_no: usize,
+    filename: String,
     is_last: bool,
     subst_made: bool,
     quiet: bool,
@@ -2117,6 +2176,10 @@ impl<'a> ExecState<'a> {
                     let s = format!("{}", self.line_no);
                     self.write_line(s.as_bytes(), true).map_err(|e| e.to_string())?;
                 }
+                Action::Filename => {
+                    let s = self.filename.as_bytes().to_vec();
+                    self.write_line(&s, true).map_err(|e| e.to_string())?;
+                }
                 Action::Trans(map) => {
                     self.pat = translate_bytes(&self.pat, map);
                 }
@@ -2128,10 +2191,11 @@ impl<'a> ExecState<'a> {
                     }
                     self.flush_appends().map_err(|e| e.to_string())?;
                     match self.src.next_line()? {
-                        Some((nl, hs, last)) => {
+                        Some((nl, hs, last, fname)) => {
                             self.pat = nl;
                             self.had_sep = hs;
                             self.is_last = last;
+                            self.filename = fname;
                             self.line_no += 1;
                         }
                         None => return Ok(Flow::Quit(0, false)),
@@ -2140,7 +2204,7 @@ impl<'a> ExecState<'a> {
                 Action::NextAppend => {
                     self.flush_appends().map_err(|e| e.to_string())?;
                     match self.src.next_line()? {
-                        Some((nl, hs, last)) => {
+                        Some((nl, hs, last, fname)) => {
                             const MAX_SED_SPACE: usize = 64 * 1024 * 1024;
                             if self.pat.len().saturating_add(1).saturating_add(nl.len()) > MAX_SED_SPACE {
                                 return Err("pattern space size limit exceeded".into());
@@ -2149,6 +2213,7 @@ impl<'a> ExecState<'a> {
                             self.pat.extend_from_slice(&nl);
                             self.had_sep = hs;
                             self.is_last = last;
+                            self.filename = fname;
                             self.line_no += 1;
                         }
                         None => {
@@ -2242,7 +2307,7 @@ fn run_stream(
     quiet: bool,
     sep: u8,
     binary: bool,
-    files: Vec<Option<PathBuf>>,
+    files: Vec<(String, Option<PathBuf>)>,
     stdin: Option<File>,
     out: &mut dyn Write,
     cwd: PathBuf,
@@ -2258,6 +2323,7 @@ fn run_stream(
         hold: Vec::new(),
         hold_had_sep: true,
         line_no: 0,
+        filename: "-".to_string(),
         is_last: false,
         subst_made: false,
         quiet,
@@ -2269,10 +2335,11 @@ fn run_stream(
         src: &mut src,
         cwd,
     };
-    while let Some((line, had_sep, is_last)) = st.src.next_line()? {
+    while let Some((line, had_sep, is_last, fname)) = st.src.next_line()? {
         st.pat = line;
         st.had_sep = had_sep;
         st.is_last = is_last;
+        st.filename = fname;
         st.line_no += 1;
         let mut seek: Option<String> = None;
         let mut guard = 0usize;
@@ -3023,7 +3090,7 @@ pub fn run_with_locale(args: Vec<String>, io: &Io, cwd: PathBuf, c_locale: bool)
             let mut unterminated = false;
             let r = match try_fast_subst(&cmds, quiet, sep, binary, &[Some(p.clone())], None, &mut out_buf, io, true) {
                 Some(res) => res,
-                None => run_stream(&mut cmds, quiet, sep, binary, vec![Some(p.clone())], None, &mut out_buf, cwd.clone(), io, true, &mut unterminated),
+                None => run_stream(&mut cmds, quiet, sep, binary, vec![(fname.clone(), Some(p.clone()))], None, &mut out_buf, cwd.clone(), io, true, &mut unterminated),
             };
             match r {
                 Ok(_) => {
@@ -3091,12 +3158,13 @@ pub fn run_with_locale(args: Vec<String>, io: &Io, cwd: PathBuf, c_locale: bool)
         return exit_code;
     }
 
-    let inputs: Vec<Option<PathBuf>> = if files.is_empty() {
-        vec![None]
+    let inputs: Vec<(String, Option<PathBuf>)> = if files.is_empty() {
+        vec![("-".to_string(), None)]
     } else {
-        files.iter().map(|f| if f == "-" { None } else { Some(path::resolve(&cwd, f)) }).collect()
+        files.iter().map(|f| if f == "-" { ("-".to_string(), None) } else { (f.clone(), Some(path::resolve(&cwd, f))) }).collect()
     };
-    let stdin_f = if inputs.iter().any(|x| x.is_none()) {
+    let fast_inputs: Vec<Option<PathBuf>> = inputs.iter().map(|(_, p)| p.clone()).collect();
+    let stdin_f = if inputs.iter().any(|(_, x)| x.is_none()) {
         io.fds[0].as_deref().and_then(|f| f.try_clone().ok())
     } else {
         None
@@ -3114,7 +3182,7 @@ pub fn run_with_locale(args: Vec<String>, io: &Io, cwd: PathBuf, c_locale: bool)
         let mut unterminated_out = false;
         for inp in inputs {
             reset_cmds(&mut cmds);
-            let this_stdin = if inp.is_none() { stdin_opt.take() } else { None };
+            let this_stdin = if inp.1.is_none() { stdin_opt.take() } else { None };
             let r = run_stream(&mut cmds, quiet, sep, binary, vec![inp], this_stdin, &mut out, cwd.clone(), io, false, &mut unterminated_out);
             match r {
                 Ok(141) => return 141,
@@ -3131,7 +3199,7 @@ pub fn run_with_locale(args: Vec<String>, io: &Io, cwd: PathBuf, c_locale: bool)
     }
 
     let mut unterminated_out = false;
-    let r = match try_fast_subst(&cmds, quiet, sep, binary, &inputs, stdin_f.as_ref().and_then(|f| f.try_clone().ok()), &mut out, io, false) {
+    let r = match try_fast_subst(&cmds, quiet, sep, binary, &fast_inputs, stdin_f.as_ref().and_then(|f| f.try_clone().ok()), &mut out, io, false) {
         Some(res) => res,
         None => run_stream(&mut cmds, quiet, sep, binary, inputs, stdin_f, &mut out, cwd, io, false, &mut unterminated_out),
     };

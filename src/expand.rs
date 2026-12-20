@@ -698,25 +698,40 @@ impl Shell {
                             }
                             return Ok(());
                         }
-                        if let Some(v) = self.lookup(&pe.name) {
+                        if let Some(v) = self.lookup(&pe.name).cloned() {
                             let f = v.flags();
                             let is_arr = matches!(v.val, Value::Arr(_) | Value::Assoc(_));
-                            if matches!(pe.sub, Subscript::At | Subscript::Star) {
-                                if is_arr {
-                                    let n = match &v.val {
-                                        Value::Arr(m) => m.len(),
-                                        Value::Assoc(m) => m.len(),
-                                        _ => 0,
-                                    };
-                                    if n > 0 {
-                                        self.emit_list(vec![f; n], u8::from(matches!(pe.sub, Subscript::Star)), dq, acc);
+                            match &pe.sub {
+                                Subscript::At | Subscript::Star => {
+                                    if is_arr {
+                                        let n = match &v.val {
+                                            Value::Arr(m) => m.len(),
+                                            Value::Assoc(m) => m.len(),
+                                            _ => 0,
+                                        };
+                                        if n > 0 {
+                                            self.emit_list(vec![f; n], u8::from(matches!(pe.sub, Subscript::Star)), dq, acc);
+                                        }
+                                    } else if !f.is_empty() || (!v.unset && !matches!(pe.sub, Subscript::At)) {
+                                        acc.push_str(&f, dq, !dq);
                                     }
-                                } else if !v.unset && !(f.is_empty() && matches!(pe.sub, Subscript::At)) {
-                                    acc.push_str(&f, dq, !dq);
                                 }
-                            } else if !(v.unset && f.is_empty()) {
-                                acc.push_str(&f, dq, !dq);
+                                Subscript::Index(_) => {
+                                    let pv = self.param_value(&ParamExp { name: pe.name.clone(), sub: pe.sub.clone(), op: ParamOp::Plain }, io)?;
+                                    if matches!(pv, PVal::Unset) {
+                                        self.check_unset(pe, io)?;
+                                    } else if !(v.unset && f.is_empty()) {
+                                        acc.push_str(&f, dq, !dq);
+                                    }
+                                }
+                                Subscript::None => {
+                                    if !(v.unset && f.is_empty()) {
+                                        acc.push_str(&f, dq, !dq);
+                                    }
+                                }
                             }
+                        } else if matches!(pe.sub, Subscript::Index(_)) {
+                            self.check_unset(pe, io)?;
                         }
                         return Ok(());
                     }
@@ -1259,7 +1274,12 @@ impl Shell {
         if self.opts.nounset && pe.name != "@" && pe.name != "*" {
             let shown = match &pe.sub {
                 Subscript::None => pe.name.clone(),
-                _ => format!("{}[...]", pe.name),
+                Subscript::At => format!("{}[@]", pe.name),
+                Subscript::Star => format!("{}[*]", pe.name),
+                Subscript::Index(w) => {
+                    let s = self.expand_nosplit(w, io).unwrap_or_else(|_| "...".into());
+                    format!("{}[{}]", pe.name, s)
+                }
             };
             self.errf(io, format_args!("{}: unbound variable", shown));
             return Err(Flow::Exit(self.fatal_status()));
@@ -1277,6 +1297,15 @@ impl Shell {
 
     fn emit_list(&mut self, l: Vec<String>, kind: u8, dq: bool, acc: &mut Acc) {
         let star = kind != 0;
+        if acc.split_lit && !dq && !star {
+            let ifs = self.ifs_str();
+            if !ifs.is_empty() && !ifs.contains(' ') {
+                if !l.is_empty() {
+                    acc.push_str(&l.join(" "), true, false);
+                }
+                return;
+            }
+        }
         if dq && star || (star && acc.fast.is_some()) {
             // "$*", and $* where no splitting happens (x=$*): joined with the first IFS character;
             // inside an unquoted here-document, positional $* joins with space (or "" if IFS="").
@@ -1550,20 +1579,24 @@ impl Shell {
                             }
                             let full = join_glob(&d, &name);
                             let resolved = path::resolve(&self.cwd, &full);
+                            let is_sym = resolved.symlink_metadata().map(|m| m.file_type().is_symlink()).unwrap_or(false);
                             if resolved.is_dir() {
                                 acc.push(full.clone());
-                                let ok_recurse = match std::fs::canonicalize(&resolved) {
-                                    Ok(canon) => match visited.binary_search(&canon) {
-                                        Ok(_) => false,
-                                        Err(pos) => {
-                                            visited.insert(pos, canon);
-                                            true
-                                        }
-                                    },
-                                    Err(_) => !resolved.symlink_metadata().map(|m| m.file_type().is_symlink()).unwrap_or(false),
-                                };
-                                if ok_recurse {
-                                    stack.push((full, depth + 1));
+                                // Bash 5.2+: globstar `**` does NOT descend through symbolic links to directories.
+                                if !is_sym {
+                                    let ok_recurse = match std::fs::canonicalize(&resolved) {
+                                        Ok(canon) => match visited.binary_search(&canon) {
+                                            Ok(_) => false,
+                                            Err(pos) => {
+                                                visited.insert(pos, canon);
+                                                true
+                                            }
+                                        },
+                                        Err(_) => true,
+                                    };
+                                    if ok_recurse {
+                                        stack.push((full, depth + 1));
+                                    }
                                 }
                             } else if last {
                                 acc.push(full);
@@ -1571,7 +1604,7 @@ impl Shell {
                         }
                     }
                     acc.retain(|x| !x.is_empty() || !last);
-                    next.extend(acc.into_iter().map(|x| x));
+                    next.extend(acc);
                     continue;
                 }
                 let dot_ok = comp.first().map_or(false, |x| x.0 == '.') || self.opts.dotglob || globignore_set;
@@ -1592,6 +1625,10 @@ impl Shell {
                         next.push(full);
                     }
                 }
+            }
+            if globstar && next.len() > 1 {
+                crate::applets::sort_strs(&mut next);
+                next.dedup();
             }
             results = next;
             if results.is_empty() {

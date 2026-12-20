@@ -1132,15 +1132,54 @@ fn find_printf(fmt: &str, root: &str, disp: &str, native: &str, depth: usize, in
     o
 }
 
-/// Run a command through a fresh flash-sh so applets and PATH are resolved the same way.
+fn try_run_cmd_inproc(argv: &[String], dir: Option<&Path>) -> Option<i32> {
+    if argv.is_empty() || !crate::fast::enabled() {
+        return None;
+    }
+    let name = argv[0].as_str();
+    if name.contains('/') || (crate::path::IS_WIN && name.contains('\\')) {
+        return None;
+    }
+    match name {
+        ":" | "true" => return Some(0),
+        "false" => return Some(1),
+        "echo" => return Some(crate::builtins::echo_direct(&argv[1..], &crate::shell::Io::from_std())),
+        _ => {}
+    }
+    if std::env::var_os("FLASH_SH_NO_APPLETS").is_some()
+        || !crate::applets::has(name)
+        || crate::applets::path_first(name)
+        || !crate::fast::is_stateless_applet(name, &argv[1..])
+    {
+        return None;
+    }
+    if crate::path::IS_WIN
+        && argv[1..].iter().any(|a| matches!(a.as_str(), "/dev/zero" | "/dev/urandom" | "/dev/random"))
+    {
+        return None;
+    }
+    let cwd = dir.map(|d| d.to_path_buf()).unwrap_or_else(|| std::env::current_dir().unwrap_or_default());
+    let tz = crate::applets::env_applet_ctx(name);
+    let io = crate::shell::Io::from_std();
+    crate::fast::try_run_stateless(argv, &cwd, tz.as_deref(), &io)
+}
+
+/// Run a command through a fresh flash-sh (or in-process for simple builtins/stateless applets)
+/// so applets and PATH are resolved the same way.
 pub fn run_cmd(argv: &[String]) -> i32 {
     run_cmd_in(argv, None)
 }
 
 fn run_cmd_in(argv: &[String], dir: Option<&Path>) -> i32 {
+    if let Some(code) = try_run_cmd_inproc(argv, dir) {
+        return code;
+    }
     let exe = match std::env::current_exe() {
         Ok(e) => e,
-        Err(_) => return 127,
+        Err(e) => {
+            eprintln!("{}: {}", argv.first().map_or("xargs", String::as_str), crate::shell::io_err_text(&e));
+            return 127;
+        }
     };
     let mut c = std::process::Command::new(exe);
     c.arg("-c").arg("\"$@\"").arg("flash-sh");
@@ -1153,6 +1192,9 @@ fn run_cmd_in(argv: &[String], dir: Option<&Path>) -> i32 {
     }
     match c.status() {
         Ok(s) => crate::proc::status_code(s),
-        Err(_) => 127,
+        Err(e) => {
+            eprintln!("{}: {}", argv.first().map_or("xargs", String::as_str), crate::shell::io_err_text(&e));
+            if e.kind() == std::io::ErrorKind::NotFound { 127 } else { 126 }
+        }
     }
 }

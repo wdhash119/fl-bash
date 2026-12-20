@@ -1,70 +1,59 @@
 ================ META ================
-release: v1.0.9 (commit 7d5dce361ccbd65971504a278f948aff64c72204, GitHub Release 1.0.9（正式版）)
-audit+perf commit: b0fb06acff175b6d1234593f8b55e68e61fad725
-stream+diff commit: 0da5240e63f9e3af160ea429e9abe584bbba5dac
-flash-sh Dist (BUILD_STD=1): 1986560 bytes  sha256=a4dda5a7168062a3f6d5af7ae7282ea3ce3dd81488d7d7d38decd613818aee91 (dist1 == dist2 reproducible)
-flash-sh Stable GNU Release: 2473472 bytes
-flash-sh Stable MSVC (CI)  : 2344448 bytes
+release: v1.0.10 (commit 44c027596d77c2ae698c92474951156c82423d98, GitHub Release 1.0.10（正式版）)
+fix+perf commit: 9a38fa2887b4f9b9db274aa8502974d7a49e6f04
+flash-sh Dist (BUILD_STD=1): 2038272 bytes  sha256=ec523650bde362d56432880e7f48f4d14a037e0e9a5586e05e6d033e99edb025 (dist1 == dist2 reproducible, 0 host path leaks)
+flash-sh Stable GNU Release: 2531328 bytes
+flash-sh Stable MSVC (CI)  : 2401792 bytes
 reference bash             : GNU bash, version 5.3.15(1)-release (x86_64-pc-cygwin)
-main CI (7d5dce3)          : https://github.com/LarryE135/fl-bash/actions/runs/49974162440 (Linux + Windows success)
+main CI (44c0275)          : https://github.com/LarryE135/fl-bash/actions/runs/50472222676 (Linux + Windows success, 0 warnings)
 
 ================ COMPAT-EDGE --suite all (908 IDs, 2680 runs) ================
 file: 886 tests, 8 differences (8 behavior, 0 stderr-presence), 24 stderr-text only
 c: 886 tests, 9 differences (9 behavior, 0 stderr-presence), 24 stderr-text only
 standby: 886 tests, 9 differences (9 behavior, 0 stderr-presence), 24 stderr-text only
 cli: 22 tests, 2 differences (1 behavior, 1 stderr-presence), 6 stderr-text only
-all (dedup): {'total': 908, 'exact': 867, 'stderr-text': 30, 'stderr-presence': 1, 'behavior': 10} (0 regressions; 7 stderr-text -> exact)
+all (dedup): {'total': 908, 'exact': 867, 'stderr-text': 30, 'stderr-presence': 1, 'behavior': 10} (0 regressions)
 Dist vs Stable parity: 908/908 identical (0 regressions)
+Extra 10 compat-edge suites (incremental/saturation/stream-io/applet-data/launch-env/filesystem/module-*): 0 regressions vs v1.0.9
 
 ================ COMPAT-EDGE --suite all --modes c --no-inproc (886 runs) ================
-c: 886 tests, 9 differences, 24 stderr-text only (exact 846 -> 853, 0 regressions vs baseline)
+c: 886 tests, 9 differences, 24 stderr-text only (exact: 853, 0 regressions vs baseline)
 
 ================ REGRESSION & AUDIT REPLAY SUITES ================
-cargo test --release : 77/77 passed (48 unit + 29 compat_regressions; incl. v109_audit_regressions + 510-case DP-oracle diff)
+cargo test --release : 78/78 passed (48 unit + 30 compat_regressions; incl. v109_post_audit_regressions)
 standby.py           : 5/5 passed
 jq/run.py            : 181/181 passed
+awk-gawk/run.sh      : 61/61 passed (FAILS 0/61)
 wintest.py           : 30/30 passed (local + Windows CI 30/30)
 process/run.sh       : 17/17 passed (Linux CI)
-conformance (Win)    : 460/490 local (new_fail: 0) · 462/490 Windows CI (94.3%)
+conformance (Win)    : 461/490 local (+1 fixed: umask-cmdsubst-pipeline, new_fail: 0) · 462/490 Windows CI (94.3%)
 conformance (Lin)    : 485/490 Linux CI (99.0%)
-unpacked MCP test    : 38/38 passed (--check verified + test/mcp.mjs 38/38)
-audit-v1.0.9 replay  : compat-applets all fixed 100% (56/72), compat-shell fa01..fa20 40/40, repro in-scope 22/22, root in-scope 40/40, worst-case diff -u reconstruction 4/4
+winsuite (Win)       : 772/785 (new_fail: 0)
+unpacked MCP test    : 38/38 passed (28/28 manifest + --check verified + test/mcp.mjs 38/38)
+post-v1.0.9 audit    : 38/38 probes passed (35 newly fixed vs v1.0.9)
 
-================ PAIRED A/B: CORE HOTPATHS & WEAK SIDES (pre-audit v1.0.9 Dist vs release v1.0.9 Dist) ================
-workload             | pre-audit ms  release ms     dt%  speedup | pre-audit M  release M
------------------------------------------------------------------------------------------
-arith_loop           |        27.00       26.17   -3.1%    1.03x |        0.7M       0.7M
-echo_printf          |        54.34       54.55   +0.4%    1.00x |        0.7M       0.7M
-string_ops           |        70.02       62.08  -11.3%    1.13x |        0.7M       0.7M
-func_calls           |        48.50       44.50   -8.2%    1.09x |        0.7M       0.7M
-replace_star_2k      |      1972.49       20.55  -99.0%   95.97x |        1.2M       1.2M
-replace_lit_16k      |       869.68       29.71  -96.6%   29.27x |        2.4M       2.4M
-extglob_parse_8k     |      1020.36       35.06  -96.6%   29.10x |        5.6M       5.5M
-trim_star_16k        |       383.16       34.48  -91.0%   11.11x |        4.7M       4.7M
-cond_regex_5k        |       151.56       46.63  -69.2%    3.25x |        0.9M       0.8M
-big_len_64k_2k       |       179.00       97.91  -45.3%    1.83x |       19.4M      19.0M
-cond_pat_short_20k   |        52.67       45.32  -14.0%    1.16x |        0.7M       0.7M
-diff_perm_20k        |      3354.15       67.91  -98.0%   49.39x |        6.7M       6.6M
-diff_bswap_20k       |       504.38       33.11  -93.4%   15.23x |        5.6M       5.6M
-diff_repeat_50k      |       943.60       73.23  -92.2%   12.89x |       10.1M      10.1M
-diff_q_stdin_50m     |        52.24       50.92   -2.5%    1.03x |      100.0M       0.9M
-diff_q_i_10m         |        99.48       68.00  -31.6%    1.46x |       56.7M       0.8M
-grep_singlechar_10m  |       144.86       13.66  -90.6%   10.60x |        1.0M       2.0M
-sort_f_400k          |       385.41      113.05  -70.7%    3.41x |       60.7M      31.9M
-grep_ere_c_50m       |        62.98       18.83  -70.1%    3.34x |        1.3M       3.7M
-sort_k2_400k         |       196.45       63.04  -67.9%    3.12x |       40.9M      31.9M
-cmp_50m              |       103.22       36.07  -65.1%    2.86x |        0.7M       1.0M
-sort_2key_400k       |       243.22      131.64  -45.9%    1.85x |       53.1M      54.6M
-sort_m_16f           |       132.92       77.22  -41.9%    1.72x |       26.0M      19.8M
-grep_lit_c_50m       |        22.15       17.58  -20.6%    1.26x |        1.0M       3.1M
-
-================ WAVE-1 STREAMING & LINEAR DIFF A/B vs v1.0.8 DIST (0da5240) ================
-diff_50k_500ed       |    308.78 ms ->  29.81 ms (-90.3%) |  1559.07M ->  14.20M (109.8x RAM)
-diff_q_50k_500ed     |    302.58 ms ->  15.78 ms (-94.8%) |  1559.06M ->   0.84M (1865.0x RAM)
-diff_5k_alldiff      |    764.77 ms ->  16.61 ms (-97.8%) |  1541.11M ->   4.01M (384.5x RAM)
-uniq_128M            |    317.10 ms -> 116.11 ms (-63.4%) |   541.80M ->   0.84M (648.1x RAM)
-join_32M             |   1015.55 ms -> 164.02 ms (-83.8%) |   350.69M ->   0.90M (388.6x RAM)
-fold_w80_128M        |    304.45 ms -> 102.97 ms (-66.2%) |   129.08M ->   0.84M (153.7x RAM)
-tail_n100_128M       |     39.24 ms ->  13.94 ms (-64.5%) |   129.06M ->   1.15M (112.4x RAM)
-sort_n_500k          |    117.48 ms ->  51.91 ms (-55.8%) |    27.91M ->  28.13M (1.0x RAM)
-cut_100k_C           |     32.52 ms ->  17.13 ms (-47.3%) |     0.8M  ->   0.8M
+================ PAIRED A/B: CORE HOTPATHS & WEAK SIDES (v1.0.9 Dist vs v1.0.10 Dist) ================
+workload             |  v1.0.9 ms   v1.0.10 ms      dt%  speedup |  v109 M  v1010 M
+-----------------------------------------------------------------------------------
+arith_loop           |      19.56        18.75    -4.1%    1.04x |    0.7M     0.7M
+echo_printf          |      30.14        29.69    -1.5%    1.02x |    0.7M     0.7M
+string_ops           |      39.73        38.72    -2.5%    1.03x |    0.7M     0.7M
+func_calls           |      26.03        25.97    -0.2%    1.00x |    0.7M     0.7M
+cond_regex_5k        |      58.17        25.40   -56.3%    2.29x |    0.8M     0.7M
+awk_concat_400k      |   11545.23        47.14   -99.6%  244.93x |    7.9M     1.8M
+awk_concat_200k      |    2053.98        33.74   -98.4%   60.88x |    6.3M     1.3M
+awk_out_10k          |     374.80        17.73   -95.3%   21.14x |    3.8M     1.8M
+awk_out_180k         |    skipped        73.34        -        - |       -    11.2M
+awk_sub_180k         |    1100.17        76.35   -93.1%   14.41x |    1.1M     1.1M
+awk_gsub_180k        |    1092.12       117.74   -89.2%    9.28x |    1.1M     1.1M
+awk_num_loop_10m     |     704.76       412.19   -41.5%    1.71x |    0.8M     0.8M
+awk_map_180k         |     137.22       130.16    -5.1%    1.05x |   33.0M    38.0M
+jq_wide_50k_last     |    3163.29        35.96   -98.9%   87.97x |    8.3M    10.2M
+jq_wide_50k_first    |    3171.18        37.93   -98.8%   83.60x |    8.3M    10.2M
+jq_wide_25k          |     729.46        25.58   -96.5%   28.51x |    4.6M     5.7M
+jq_wide_10k          |     153.20        17.50   -88.6%    8.75x |    2.7M     3.2M
+find_exec_echo_1k    |   12766.37        31.06   -99.8%  411.02x |    2.7M     1.8M
+xargs_n100_100k      |   13437.67        40.49   -99.7%  331.91x |    9.4M     9.5M
+xargs_n1000_100k     |    2033.43        39.12   -98.1%   51.98x |   10.0M     9.5M
+xargs_default_100k   |   54.06*          44.24   (rc 127 -> 0)   |    9.6M     9.6M
+xargs_n6000_12k      |     139.06        28.36   -79.6%    4.90x |    5.3M     2.8M

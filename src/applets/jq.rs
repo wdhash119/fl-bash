@@ -19,6 +19,95 @@ use std::rc::Rc;
 
 // ------------------------------------------------------------------ values
 
+#[derive(Clone, Debug, Default)]
+pub struct JObj {
+    pairs: Vec<(Rc<str>, J)>,
+    index: Option<Box<crate::shell::HashMap<Rc<str>, usize>>>,
+}
+
+impl std::ops::Deref for JObj {
+    type Target = [(Rc<str>, J)];
+    #[inline]
+    fn deref(&self) -> &Self::Target {
+        &self.pairs
+    }
+}
+
+impl JObj {
+    const HASH_THRESHOLD: usize = 32;
+
+    fn from_vec(pairs: Vec<(Rc<str>, J)>) -> Self {
+        let index = if pairs.len() >= Self::HASH_THRESHOLD {
+            let mut m: crate::shell::HashMap<Rc<str>, usize> =
+                crate::shell::HashMap::with_capacity_and_hasher(pairs.len(), Default::default());
+            for (i, (k, _)) in pairs.iter().enumerate() {
+                m.insert(k.clone(), i);
+            }
+            Some(Box::new(m))
+        } else {
+            None
+        };
+        Self { pairs, index }
+    }
+
+    #[inline]
+    fn get(&self, k: &str) -> Option<&J> {
+        if let Some(ref idx) = self.index {
+            idx.get(k).map(|&i| &self.pairs[i].1)
+        } else {
+            self.pairs.iter().find(|(x, _)| &**x == k).map(|(_, v)| v)
+        }
+    }
+
+    #[inline]
+    fn pos(&self, k: &str) -> Option<usize> {
+        if let Some(ref idx) = self.index {
+            idx.get(k).copied()
+        } else {
+            self.pairs.iter().position(|(x, _)| &**x == k)
+        }
+    }
+
+    #[inline]
+    fn insert(&mut self, k: Rc<str>, v: J) {
+        if let Some(ref mut idx) = self.index {
+            if let Some(&pos) = idx.get(&k) {
+                self.pairs[pos].1 = v;
+            } else {
+                let pos = self.pairs.len();
+                idx.insert(k.clone(), pos);
+                self.pairs.push((k, v));
+            }
+            return;
+        }
+        if let Some(e) = self.pairs.iter_mut().find(|(x, _)| *x == k) {
+            e.1 = v;
+            return;
+        }
+        self.pairs.push((k, v));
+        if self.pairs.len() == Self::HASH_THRESHOLD {
+            let mut m: crate::shell::HashMap<Rc<str>, usize> =
+                crate::shell::HashMap::with_capacity_and_hasher(Self::HASH_THRESHOLD * 2, Default::default());
+            for (i, (ek, _)) in self.pairs.iter().enumerate() {
+                m.insert(ek.clone(), i);
+            }
+            self.index = Some(Box::new(m));
+        }
+    }
+
+    fn remove_at(&mut self, i: usize) {
+        self.pairs.remove(i);
+        if self.pairs.len() < Self::HASH_THRESHOLD {
+            self.index = None;
+        } else if let Some(ref mut idx) = self.index {
+            idx.clear();
+            for (j, (ek, _)) in self.pairs.iter().enumerate() {
+                idx.insert(ek.clone(), j);
+            }
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 pub enum J {
     Null,
@@ -27,7 +116,7 @@ pub enum J {
     Num(f64, Option<Rc<str>>),
     Str(Rc<str>),
     Arr(Rc<Vec<J>>),
-    Obj(Rc<Vec<(Rc<str>, J)>>),
+    Obj(Rc<JObj>),
 }
 
 impl J {
@@ -60,7 +149,7 @@ impl J {
     }
     fn get(&self, k: &str) -> Option<&J> {
         match self {
-            J::Obj(o) => o.iter().find(|(x, _)| &**x == k).map(|(_, v)| v),
+            J::Obj(o) => o.get(k),
             _ => None,
         }
     }
@@ -226,7 +315,7 @@ impl<'a> Parser<'a> {
         match c {
             b'{' => {
                 self.i += 1;
-                let mut v: Vec<(Rc<str>, J)> = vec![];
+                let mut v = JObj::default();
                 self.ws();
                 if self.s.get(self.i) == Some(&b'}') {
                     self.i += 1;
@@ -246,11 +335,7 @@ impl<'a> Parser<'a> {
                     // jq's parser stack holds the object and then its pending key: 2 slots
                     let val = self.value(depth + 2)?;
                     // a repeated key keeps its first position and takes the last value (like jq)
-                    if let Some(e) = v.iter_mut().find(|(x, _)| **x == *k) {
-                        e.1 = val;
-                    } else {
-                        v.push((k, val));
-                    }
+                    v.insert(k, val);
                     self.ws();
                     match self.s.get(self.i) {
                         Some(b',') => self.i += 1,
@@ -1225,13 +1310,9 @@ fn arith(o: &str, a: &J, b: &J) -> Result<J, String> {
             }
             (J::Arr(x), J::Arr(y)) => Ok(J::Arr(Rc::new(x.iter().chain(y.iter()).cloned().collect()))),
             (J::Obj(x), J::Obj(y)) => {
-                let mut m: Vec<(Rc<str>, J)> = (**x).clone();
+                let mut m = (**x).clone();
                 for (k, v) in y.iter() {
-                    if let Some(e) = m.iter_mut().find(|(q, _)| q == k) {
-                        e.1 = v.clone();
-                    } else {
-                        m.push((k.clone(), v.clone()));
-                    }
+                    m.insert(k.clone(), v.clone());
                 }
                 Ok(J::Obj(Rc::new(m)))
             }
@@ -1357,7 +1438,7 @@ fn collect(f: &F, v: &J, env: &Env) -> Result<Vec<J>, JE> {
 
 /// jq 1.7: `[keys_unsorted[] as $k | {key: $k, value: .[$k]}]`
 fn to_entries(v: &J) -> Result<J, JE> {
-    let ent = |k: J, val: J| J::Obj(Rc::new(vec![("key".into(), k), ("value".into(), val)]));
+    let ent = |k: J, val: J| J::Obj(Rc::new(JObj::from_vec(vec![("key".into(), k), ("value".into(), val)])));
     match v {
         J::Obj(o) => Ok(J::Arr(Rc::new(o.iter().map(|(k, x)| ent(J::Str(k.clone()), x.clone())).collect()))),
         J::Arr(a) => Ok(J::Arr(Rc::new(a.iter().enumerate().map(|(i, x)| ent(J::num(i as f64), x.clone())).collect()))),
@@ -1376,7 +1457,7 @@ fn from_entries(v: &J) -> Result<J, JE> {
             _ => Err(format!("Cannot index {} with string \"{}\"", x.kind(), k).into()),
         }
     };
-    let mut m: Vec<(Rc<str>, J)> = vec![];
+    let mut m = JObj::default();
     for x in iter_items(v)? {
         let mut key = J::Null;
         for k in ["key", "name", "Name", "Key"] {
@@ -1393,11 +1474,7 @@ fn from_entries(v: &J) -> Result<J, JE> {
             J::Obj(_) => x.get("value").or_else(|| x.get("Value")).cloned().unwrap_or(J::Null),
             _ => field(&x, "value")?,
         };
-        if let Some(slot) = m.iter_mut().find(|(k, _)| *k == ks) {
-            slot.1 = val;
-        } else {
-            m.push((ks, val));
-        }
+        m.insert(ks, val);
     }
     Ok(J::Obj(Rc::new(m)))
 }
@@ -1433,7 +1510,7 @@ fn eval_inner(f: &F, v: &J, env: &Env, out: &mut dyn FnMut(J) -> R) -> R {
     match f {
         F::Identity => out(v.clone()),
         F::Lit(j) => out(j.clone()),
-        F::Var(n) => match env.vars.iter().rev().find(|(k, _)| k == n) {
+        F::Var(n) => match env.vars.iter().find(|(k, _)| k == n) {
             Some((_, j)) => out(j.clone()),
             None if n == "ENV" => {
                 let o: Vec<(Rc<str>, J)> = match &env.env_vars {
@@ -1445,7 +1522,7 @@ fn eval_inner(f: &F, v: &J, env: &Env, out: &mut dyn FnMut(J) -> R) -> R {
                         .map(|(k, v)| (Rc::from(k.as_str()), J::Str(v.into())))
                         .collect(),
                 };
-                out(J::Obj(Rc::new(o)))
+                out(J::Obj(Rc::new(JObj::from_vec(o))))
             }
             None => Err(format!("${} is not defined", n).into()),
         },
@@ -1564,7 +1641,7 @@ fn eval_inner(f: &F, v: &J, env: &Env, out: &mut dyn FnMut(J) -> R) -> R {
         }
         F::Object(items) => {
             // every combination of key and value outputs, like jq
-            let mut acc: Vec<Vec<(Rc<str>, J)>> = vec![vec![]];
+            let mut acc: Vec<JObj> = vec![JObj::default()];
             for (kf, vf) in items {
                 let ks = collect(kf, v, env)?;
                 let vs = collect(vf, v, env)?;
@@ -1576,11 +1653,7 @@ fn eval_inner(f: &F, v: &J, env: &Env, out: &mut dyn FnMut(J) -> R) -> R {
                         };
                         for val in &vs {
                             let mut m = base.clone();
-                            if let Some(e) = m.iter_mut().find(|(q, _)| q == ks) {
-                                e.1 = val.clone();
-                            } else {
-                                m.push((ks.clone(), val.clone()));
-                            }
+                            m.insert(ks.clone(), val.clone());
                             next.push(m);
                         }
                     }
@@ -2085,20 +2158,20 @@ fn setpath(v: &J, p: &[J], new: J) -> Result<J, JE> {
     let Some((k, rest)) = p.split_first() else { return Ok(new) };
     match (v, k) {
         (J::Obj(o), J::Str(s)) => {
-            let mut m: Vec<(Rc<str>, J)> = (**o).clone();
-            match m.iter().position(|(q, _)| **q == **s) {
+            let mut m = (**o).clone();
+            match m.pos(s) {
                 Some(i) => {
-                    let x = setpath(&m[i].1, rest, new)?;
-                    m[i].1 = x;
+                    let x = setpath(&m.pairs[i].1, rest, new)?;
+                    m.pairs[i].1 = x;
                 }
                 None => {
                     let x = setpath(&J::Null, rest, new)?;
-                    m.push((s.clone(), x));
+                    m.insert(s.clone(), x);
                 }
             }
             Ok(J::Obj(Rc::new(m)))
         }
-        (J::Null, J::Str(s)) => Ok(J::Obj(Rc::new(vec![(s.clone(), setpath(&J::Null, rest, new)?)]))),
+        (J::Null, J::Str(s)) => Ok(J::Obj(Rc::new(JObj::from_vec(vec![(s.clone(), setpath(&J::Null, rest, new)?)])))),
         (J::Arr(_), J::Num(..)) | (J::Null, J::Num(..)) => {
             let mut a: Vec<J> = match v {
                 J::Arr(a) => (**a).clone(),
@@ -2184,13 +2257,13 @@ fn delpath(v: &J, p: &[J]) -> Result<J, JE> {
     match (v, k) {
         (J::Null, _) => Ok(J::Null),
         (J::Obj(o), J::Str(s)) => {
-            let mut m: Vec<(Rc<str>, J)> = (**o).clone();
-            if let Some(i) = m.iter().position(|(q, _)| **q == **s) {
+            let mut m = (**o).clone();
+            if let Some(i) = m.pos(s) {
                 if rest.is_empty() {
-                    m.remove(i);
+                    m.remove_at(i);
                 } else {
-                    let x = delpath(&m[i].1, rest)?;
-                    m[i].1 = x;
+                    let x = delpath(&m.pairs[i].1, rest)?;
+                    m.pairs[i].1 = x;
                 }
             }
             Ok(J::Obj(Rc::new(m)))

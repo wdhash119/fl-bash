@@ -835,7 +835,13 @@ pub(crate) fn parse_date_with_base(spec: &str, tz_fixed: Option<i64>, tz_env: Op
 
     let base_wall = days * 86400 + h * 3600 + min * 60 + sec;
     let base_epoch = if let Some(eo) = explicit_off {
-        base_wall - eo
+        if !has_base_date && !has_base_time && target_wd.is_none() && add_years == 0 && add_months == 0 {
+            let target_s = now_s + add_days * 86400;
+            let target_off = resolve_off(target_s);
+            target_s + target_off - eo
+        } else {
+            base_wall - eo
+        }
     } else if !has_base_date && !has_base_time && target_wd.is_none() {
         base_wall - init_off
     } else {

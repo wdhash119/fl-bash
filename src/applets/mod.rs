@@ -196,22 +196,59 @@ pub fn err_arg_for(io: &crate::shell::Io, cmd: &str, val: &str, opt: &str) {
     io.errf(format_args!("{}: invalid argument '{}' for '{}'\n", cmd, val, opt));
 }
 
+fn env_locale_cat(cat: &str) -> Option<String> {
+    for k in ["LC_ALL", cat, "LANG"] {
+        if let Ok(v) = std::env::var(k) {
+            if !v.is_empty() {
+                return Some(v);
+            }
+        }
+    }
+    None
+}
+
+pub fn env_applet_ctx(name: &str) -> Option<String> {
+    if matches!(name, "date" | "touch") {
+        std::env::var("TZ").ok()
+    } else if name == "du" {
+        ["DU_BLOCK_SIZE", "BLOCK_SIZE", "BLOCKSIZE"].iter().find_map(|k| std::env::var(k).ok())
+    } else if name == "wc" {
+        let c = text::is_c_locale_env();
+        let p = std::env::var_os("POSIXLY_CORRECT").is_some();
+        match (c, p) {
+            (true, true) => Some("CP".to_string()),
+            (true, false) => Some("C".to_string()),
+            (false, true) => Some("P".to_string()),
+            (false, false) => None,
+        }
+    } else if name == "uniq" {
+        text::uniq_locale_ctx(env_locale_cat("LC_CTYPE").as_deref())
+    } else if name == "seq" {
+        if text::is_comma_decimal_locale(env_locale_cat("LC_NUMERIC").as_deref()) { Some(",".to_string()) } else { None }
+    } else if name == "comm" {
+        match env_locale_cat("LC_COLLATE").as_deref() {
+            None | Some("C") | Some("POSIX") | Some("C.UTF-8") | Some("C.utf8") => None,
+            Some(s) => Some(s.to_string()),
+        }
+    } else if matches!(name, "sed" | "find" | "expr" | "cut" | "nl") && text::is_c_locale_env() {
+        Some("C".to_string())
+    } else if matches!(name, "ls" | "basename" | "dirname") && std::env::var_os("POSIXLY_CORRECT").is_some() {
+        Some("P".to_string())
+    } else if name == "nproc" {
+        let num = std::env::var("OMP_NUM_THREADS").unwrap_or_default();
+        let lim = std::env::var("OMP_THREAD_LIMIT").unwrap_or_default();
+        Some(format!("{}\0{}", num, lim))
+    } else {
+        None
+    }
+}
+
 /// Entry point in the applet process. `args[0]` is the applet name.
 pub fn run(args: Vec<String>) -> i32 {
     let name = args[0].as_str();
     let io = crate::shell::Io::from_std();
     let cwd = std::env::current_dir().unwrap_or_default();
-    let tz = if matches!(name, "date" | "touch") {
-        std::env::var("TZ").ok()
-    } else if name == "du" {
-        ["DU_BLOCK_SIZE", "BLOCK_SIZE", "BLOCKSIZE"].iter().find_map(|k| std::env::var(k).ok())
-    } else if matches!(name, "wc" | "sed" | "uniq" | "find" | "expr" | "cut" | "nl") && text::is_c_locale_env() {
-        Some("C".to_string())
-    } else if matches!(name, "ls" | "basename" | "dirname") && std::env::var_os("POSIXLY_CORRECT").is_some() {
-        Some("P".to_string())
-    } else {
-        None
-    };
+    let tz = env_applet_ctx(name);
     if let Some(code) = crate::fast::try_run_stateless(&args, &cwd, tz.as_deref(), &io) {
         return code;
     }

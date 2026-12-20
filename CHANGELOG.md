@@ -38,6 +38,42 @@ All notable changes to `flash-sh` (distributed via `fl-bash`) are documented in 
 - `python tests/jq/run.py`: 181/181. `python tests/windows/wintest.py`: 30/30. `python tests/conformance/run.py`: 462/490 (94.3%), unchanged from 1.0.3; the remaining cases are Windows-environment differences (`/bin/sh` missing, umask/file-mode semantics under Git Bash).
 - GNU comparison: a 252-line script covering `rev`, `column`, `strings`, `hexdump`, `xxd`, `dos2unix`, `unix2dos`, `bc`, the gzip family, zip/unzip listings and `iconv` differs from WSL Debian in 4 lines, all of them the documented `bc` `adr=` field and the two compressed-size figures that follow from fixed-Huffman output.
 
+## [1.0.10] - 2026-12-19
+
+### Fixed
+- **P0 correctness & `v1.0.9` incremental regressions (`src/applets/{xargs,find,fs_ops,mod}.rs`, `src/{shell,builtins}.rs`)**:
+  - `xargs`: enforced Windows UTF-16 `CreateProcessW` command-line length budget (~31 KiB) and Unix budget across default, `-n`, `-L`, and `-I` modes, removed the 5,000-argument hard cap, stopped immediately on child exit `126`/`127`/`255` (returning `124` + diagnostic on `255`), and fixed silent `rc=127` / partial output on large inputs like `seq 100000 199999 | xargs echo`.
+  - `shopt -s checkhash` (`FL-R01`): re-resolved stale `hash_tbl` entries when the cached target path no longer exists and refreshed the hash table.
+  - `mv` (`FL-N01`): implemented full `BackupMode` (`none`/`simple`/`existing`/`numbered`), `-b`/`--backup`/`-S`, and conflict rejection with `-n`/`--update=none*`.
+  - `cp` (`FL-O01`): implemented top-level-only `-H` dereference, `--preserve=...` attribute validation, `--update=none-fail` diagnostic & flag precedence, and proper `-n`/`-i`/`-f` interaction.
+- **Shell language & builtins (`src/{shell,builtins,expand}.rs`)**:
+  - `readonly -f` / `declare -fr` / `unset -f` protection against function redefinition and unsetting.
+  - Unix non-blocking `libc::access` for `test -r`/`-w`/`-x` (avoids hanging on FIFOs).
+  - `wait -n -p 'a[1]'` array preservation, `read -a` validation for readonly/associative arrays, `cd` logical path & readonly `PWD`/`OLDPWD` exit `1`, `source` restoring caller positional args when arguments are passed, and `localvar_inherit` assignment fast path.
+  - Unquoted `${u:-$@}` expansion with non-space `IFS`, disabling `lastpipe` under `set -m`, exact Bash 5.2/5.3 exit-status propagation (`&&`/`||`/`!`) for invalid `[[ =~ ]]` regexes, `${a[2]@a}` / `${ui[@]@a}` parameter transforms, `EXIT` trap on redirected `{ false; } >f` under `set -e` in script files, arithmetic nameref single-element warning, `printf %.Nq`/`%.NQ` + C-locale escaping + `-v` integer-arithmetic errors, `globstar` symlink-dir skipping & deduplication, here-string `\0` truncation, and byte-level `getopts`.
+- **Built-in applets & gawk / GNU extensions (`src/applets/{awk,sed,jq,fs_ops,sys_ops,small,text,mod}.rs`, `src/fast.rs`)**:
+  - `awk`: implemented `BEGINFILE`/`ENDFILE`/`ERRNO` (with `nextfile` semantics), `gensub`, `strtonum`, `patsplit`, `asort`/`asorti` (10 `@...` sort modes), and fatal `rc=2` on scalar-then-array misuse.
+  - `sed`: implemented GNU `F` filename command, parse-time & runtime `s///` RHS backreference validation, and invalid/duplicate `s///` flag rejection (`0`, `gg`, `pp`, multiple numbers).
+  - `jq`: fixed duplicate `--arg`/`--argjson` precedence (first wins).
+  - `mkdir` / `rmdir` / `mktemp` / `realpath` / `du` / `touch` / `cmp`: preserved trailing slashes and intermediate permissions under restrictive `umask` in `mkdir -pv`, rejected `.`/`x/.` in `rmdir -p`, added `mktemp -u` non-directory parent check, added userspace symlink loop detection + `-P`/`-s` fixes in `realpath`, aligned `du --apparent-size` directory size to `0` and added `-H`/`-P`/`--si`/`-s -d0`/`-t`/`--exclude`/`-X`/`--files0-from`, fixed `touch -r ref -d 'UTC 1 day'` across DST, and fixed `cmp - -`, octal/binary/unit parsing, and stdout write error reporting.
+  - `wc` / `uniq` / `cut` / `tr` / `paste` / `comm` / `nl` / `shuf` / `od` / `seq`: `POSIXLY_CORRECT` NBSP handling and `--files0-from=-` rejecting `'-'` in `wc`; Turkish/Azeri `uniq -i`, leading whitespace in numeric options, and unambiguous GNU long-option prefix matching (`tr`/`uniq`/`shuf`); `cut` space/comma range validation, `-d $'\n'`, and `-z` trailing delimiter; `tr` equivalence/character class validation; `paste` parallel deferred directory error; Unix `comm` `strcoll_l` locale collation; `nl` multibyte `-d`; `shuf --random-source`; `od -S+N` and `-S -N` cutoff flush; `seq` comma-decimal locales.
+- **Docs**: switched repository default `README.md` to Simplified Chinese (`README.en.md` for English).
+
+### Performance
+- **`awk` & `[[ =~ ]]` bottlenecks (`src/applets/awk.rs`, `src/shell.rs`)**:
+  - `Val::Str(Rc<String>)` with in-place `Rc::make_mut` self-concatenation eliminated $O(N^2)$ string accumulation (`awk_concat_400k`: `11,545 → 47.1 ms`, **244.9×**, RAM `7.9 → 1.8 MiB`; `awk_concat_200k`: **60.9×**; `awk_out_10k`: **21.1×**; `awk_out_180k`: **73.3 ms**).
+  - `Rc<Regex>` preserved per-regex DFA caches (in both `awk` and `[[ =~ ]]` `COND_RE_CACHE`) and added single-match/no-match fast paths (`awk_sub_180k`: `1,100 → 76.4 ms`, **14.4×**; `awk_gsub_180k`: `1,092 → 117.7 ms`, **9.28×**; `cond_regex_5k`: **2.29×**).
+  - Indexed `OrdMap` with `FxHashMap<Rc<str>, usize>` and sped up numeric loops (`awk_num_loop_10m`: `705 → 412 ms`, **1.71×**; `awk_map_180k`: **-5.1%**).
+- **Built-in `jq` wide objects (`src/applets/jq.rs`)**:
+  - Added thresholded `FxHashMap` index (`JObj`, threshold 32 keys) eliminating $O(N^2)$ parsing & lookup (`jq_wide_50k_last`: `3,163 → 36.0 ms`, **88.0×**; `jq_wide_50k_first`: **83.6×**; `jq_wide_25k`: **28.5×**; `jq_wide_10k`: **8.75×**).
+- **`xargs` & `find -exec` in-process applets (`src/applets/{xargs,find,mod}.rs`, `src/builtins.rs`)**:
+  - Routed `:`, `true`, `false`, `echo`, and stateless built-in applets in-process (`find_exec_echo_1k`: `12,766 → 31.1 ms`, **411.0×**; `xargs_n100_100k`: `13,438 → 40.5 ms`, **331.9×**; `xargs_n1000_100k`: **52.0×**; `xargs_n6000_12k`: **4.90×**).
+- **Core shell hotpaths & binary size**: zero regression across core loops (`arith_loop` **-4.1%**, `echo_printf` **-1.5%**, `string_ops` **-2.5%**, `func_calls` **-0.2%**); **zero new Cargo dependencies** (17 Windows crates / 18 total); Windows x64 Dist (`BUILD_STD=1`): **2,038,272 B** (1.94 MiB).
+
+### Verification
+- Added comprehensive integration test `v109_post_audit_regressions` in [tests/compat_regressions.rs](tests/compat_regressions.rs).
+- **78/78** Rust unit & black-box tests (`cargo test --release --locked`, 48 unit + 30 integration), **181/181** `jq`, **61/61** `awk-gawk`, **30/30** Windows special, **5/5** standby, **908/908** `compat-edge --suite all` (`exact: 867`, **0 regressions**, Dist == Stable 908/908 parity), **886/886** `--no-inproc` (**0 regressions**), all 10 extra `compat-edge` suites (**0 regressions**), **461/490** local Windows Conformance (**+1 fixed** `umask-cmdsubst-pipeline`, `new_fail: 0`), **772/785** WinSuite (`new_fail: 0`), and **38/38** audit replay probes.
+
 ## [1.0.9] - 2026-12-17
 
 ### Fixed
