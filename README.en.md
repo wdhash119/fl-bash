@@ -22,11 +22,18 @@ Built as the open-source native shell interpreter behind the `fl-bash` plugin in
   - Text & stream: `sed` (`regex::bytes` + iterative heap-stack backref VM, GNU `F`, GBK/raw-byte safe), `awk` / `gawk` (POSIX + common gawk extensions `BEGINFILE`/`ENDFILE`/`ERRNO`/`gensub`/`strtonum`/`patsplit`/`asort`/`asorti`/`IGNORECASE`, linear in-place string append, raw-byte / GBK safe), `grep` / `egrep` / `fgrep`, `jq` (1.7 subset with hash-indexed wide objects, 181/181 tests), `diff` (linear-space Myers), `sort` (parallel merge & min-heap streaming `-m`), `uniq`, `cut`, `tr`, `wc`, `head`, `tail`, `tac`, `paste`, `comm`, `nl`, `fold`, `join`, `split`, `od`, `shuf`, `cat`, `tee`, `seq`, `expr`, `yes`.
   - Filesystem & system: `ls`, `find`, `xargs` (Windows UTF-16 command-line length budget batching), `cp`, `mv` (with `--backup`), `rm`, `mkdir`, `rmdir`, `touch`, `ln`, `realpath`, `basename`, `dirname`, `cygpath`, `mktemp`, `du`, `cmp`, `base64`, `md5sum`, `sha256sum`, `date` (GNU `-d` & IANA `TZ`), `sleep`, `env`, `printenv`, `uname`, `whoami`, `nproc`, `timeout`.
 - **Windows-first ergonomics & process isolation**:
-  - Automatic POSIX/Windows path bridging (`/c/x` ↔ `C:\x`, `~`, `/tmp`, `/dev/null`, `/dev/zero`, `/dev/urandom`).
+  - Automatic POSIX/Windows path bridging (`/c/x` ↔ `C:\x`, `~`, `/tmp`, `/dev/null`, `/dev/zero`, `/dev/urandom`). Argument path conversion for native programs honours `MSYS_NO_PATHCONV=1` (disable all) and `MSYS2_ARG_CONV_EXCL` (`;`-separated prefixes or `*` for all, trailing `*` wildcard such as `--opt=*`), including `MSYS_NO_PATHCONV=1 cmd ...` prefix assignments and `env MSYS_NO_PATHCONV=1 cmd ...`; `//tmp/...` keeps the MSYS escape as `/tmp/...`.
   - Windows Job Object process-tree cleanup on `--timeout`, Ctrl+C, or parent death (zero orphan grandchildren).
   - Pre-warmed one-shot worker mode (`--standby`, with `FSHR` readiness handshake + `FSH1` frame protocol and stdin redirected to `NUL` / `/dev/null`) to cut repeated Windows cold-start latency while preserving full per-command OS process isolation.
 
 ---
+
+## Encoding & Compatibility Notes
+
+- **`/tmp` mapping and argument rewriting**: inside the shell `/tmp` maps to `%TEMP%` on Windows; `/tmp/...` and `--opt=/tmp/...` arguments passed to native Windows programs are rewritten to that local directory by default. To pass POSIX remote paths (e.g. ssh/scp/remote-script arguments) literally, set `MSYS_NO_PATHCONV=1` (or prefix the command with `MSYS_NO_PATHCONV=1`), or use `//tmp/...`, which keeps the literal `/tmp/...`.
+- **Byte-transparent direct output**: bytes written by native Windows programs to pipes/files pass through untouched (POSIX / Git Bash semantics, binary-safe). If a native program prints text in the system ANSI code page (GBK on Chinese Windows) and looks garbled in a UTF-8 terminal or caller, make the program emit UTF-8: for Python use `python -X utf8`, `PYTHONIOENCODING=utf-8` or export `PYTHONUTF8=1`; other tools provide their own UTF-8/code-page switches.
+- **Command substitution & variable capture**: `$(...)` / backticks preserve non-UTF-8 raw bytes (GBK or binary are no longer replaced with U+FFFD) so they round-trip byte-identically through pipes and output.
+- **`ls` quoting styles**: `-b` / `--quoting-style=escape` (spaces and control characters escaped; printable UTF-8 kept as is) and `-Q` / `--quoting-style=c` are supported; when both are given the last one wins.
 
 ## Performance (Windows x64)
 

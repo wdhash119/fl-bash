@@ -1330,6 +1330,59 @@ fn dev_std_redirections_follow_current_descriptors() {
     }
 }
 
+#[test]
+fn cmdsub_preserves_non_utf8_bytes() {
+    // GBK bytes from native Windows programs inside $(...) must round-trip unchanged
+    // (previously from_utf8_lossy replaced each invalid byte with U+FFFD).
+    let td = std::env::temp_dir();
+    let (o, _, rc) = run_with_err("x=$(printf '\\326\\320'); printf '%s' \"$x\"", &td);
+    assert_eq!(rc, 0);
+    assert_eq!(o, vec![0xd6, 0xd0], "GBK bytes through command substitution must survive");
+}
+
+#[test]
+fn ls_escape_quoting() {
+    let td = std::env::temp_dir().join(format!("fsh-lsb-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&td);
+    std::fs::create_dir_all(&td).unwrap();
+    std::fs::File::create(td.join("a b")).unwrap();
+    std::fs::File::create(td.join("utf8-中文")).unwrap();
+    let (o, _, rc) = run_with_err("ls -b", &td);
+    assert_eq!(rc, 0);
+    let s = String::from_utf8_lossy(&o);
+    assert!(s.contains("a\\ b"), "ls -b should escape spaces, got {:?}", s);
+    assert!(s.contains("utf8-中文"), "ls -b keeps printable UTF-8, got {:?}", s);
+    let (o, _, _) = run_with_err("ls -b -Q", &td);
+    assert!(String::from_utf8_lossy(&o).contains("\"a b\""), "-Q after -b wins: {:?}", String::from_utf8_lossy(&o));
+    let (o, _, _) = run_with_err("ls -Q -b", &td);
+    assert!(String::from_utf8_lossy(&o).contains("a\\ b"), "-b after -Q wins: {:?}", String::from_utf8_lossy(&o));
+    let (o, _, _) = run_with_err("ls --quoting-style=escape", &td);
+    assert!(String::from_utf8_lossy(&o).contains("a\\ b"));
+    let _ = std::fs::remove_dir_all(&td);
+}
+
+#[cfg(windows)]
+#[test]
+fn path_conversion_opt_out_is_wired_to_child_argv() {
+    let mut sh = Shell::new("flash-sh", vec![]);
+    sh.cwd = std::env::temp_dir();
+    let exe = std::env::var("COMSPEC").unwrap_or_else(|_| r"C:\Windows\System32\cmd.exe".into());
+    let argv = vec![exe, "/tmp/x".to_string()];
+    let args_of = |c: &std::process::Command| -> String {
+        c.get_args().map(|a| a.to_string_lossy().into_owned()).collect::<Vec<_>>().join("|")
+    };
+    let default_arg = args_of(&sh.build_command(&argv, &[]).unwrap());
+    assert!(default_arg.contains("Temp") || default_arg.contains(":\\"), "default converts /tmp: {}", default_arg);
+    let tmp_off = sh.build_command(&argv, &[("MSYS_NO_PATHCONV".to_string(), "1".to_string())]).unwrap();
+    assert_eq!(args_of(&tmp_off), "/tmp/x");
+    let io = Io::default();
+    let _ = sh.run_source("export MSYS_NO_PATHCONV=1", &io);
+    assert_eq!(args_of(&sh.build_command(&argv, &[]).unwrap()), "/tmp/x");
+    let _ = sh.run_source("unset MSYS_NO_PATHCONV", &io);
+    let _ = sh.run_source("export MSYS2_ARG_CONV_EXCL=*", &io);
+    assert_eq!(args_of(&sh.build_command(&argv, &[]).unwrap()), "/tmp/x");
+}
+
 #[cfg(windows)]
 #[test]
 fn windows_crlf_handling() {

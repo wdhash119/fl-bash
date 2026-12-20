@@ -22,11 +22,18 @@
   - 文本与流处理：`sed`（`regex::bytes` + 迭代堆栈回溯 VM，支持 GNU `F` 与 GBK/原始字节安全）、`awk` / `gawk`（POSIX + `BEGINFILE`/`ENDFILE`/`ERRNO`/`gensub`/`strtonum`/`patsplit`/`asort`/`asorti`/`IGNORECASE` 等常用 gawk 扩展，原地追加无二次退化，原始字节/GBK 安全）、`grep` / `egrep` / `fgrep`、`jq`（1.7 子集，哈希宽对象索引，181/181 用例通过）、`diff`（线性空间 Myers）、`sort`（多线程并行与最小堆流式 `-m`）、`uniq`、`cut`、`tr`、`wc`、`head`、`tail`、`tac`、`paste`、`comm`、`nl`、`fold`、`join`、`split`、`od`、`shuf`、`cat`、`tee`、`seq`、`expr`、`yes`。
   - 文件系统与系统工具：`ls`、`find`、`xargs`（Windows UTF-16 命令行预算自动分批）、`cp`、`mv`（含 `--backup`）、`rm`、`mkdir`、`rmdir`、`touch`、`ln`、`realpath`、`basename`、`dirname`、`cygpath`、`mktemp`、`du`、`cmp`、`base64`、`md5sum`、`sha256sum`、`date`（支持 GNU `-d` 与 IANA `TZ`）、`sleep`、`env`、`printenv`、`uname`、`whoami`、`nproc`、`timeout`。
 - **Windows 优先体验与进程隔离**：
-  - 自动双向路径转换（`/c/x` ↔ `C:\x`、`~`、`/tmp`、`/dev/null`、`/dev/zero`、`/dev/urandom`）。
+  - 自动双向路径转换（`/c/x` ↔ `C:\x`、`~`、`/tmp`、`/dev/null`、`/dev/zero`、`/dev/urandom`）；传给原生程序的参数路径改写支持 `MSYS_NO_PATHCONV=1` 全局关闭与 `MSYS2_ARG_CONV_EXCL` 前缀豁免（`*` 关闭全部，`;` 分隔，`--opt=*` 通配），`MSYS_NO_PATHCONV=1 cmd ...` 与 `env MSYS_NO_PATHCONV=1 cmd ...` 均生效，`//tmp/...` 仍按 MSYS 约定保持为 `/tmp/...`。
   - Windows Job Object 整树回收：`--timeout` 超时、Ctrl+C 或父进程退出时自动清理全部子孙进程，零孤儿残留。
   - 预热待命单次执行模式（`--standby`：`FSHR` 就绪握手 + `FSH1` 帧协议，并将命令 stdin 重定向到 `NUL` / `/dev/null`），在保持每条命令独立 OS 进程隔离的前提下显著压低 Windows 冷启动开销。
 
 ---
+
+## 编码与兼容性说明
+
+- **`/tmp` 映射与路径改写**：Windows 上 shell 内部的 `/tmp` 对应 `%TEMP%`；传给原生 Windows 程序的 `/tmp/...`、`--opt=/tmp/...` 参数默认会被改写成该本地目录。需要把远端 POSIX 路径（如 ssh/scp/远程脚本参数）按字面传递时，设置 `MSYS_NO_PATHCONV=1` 或在命令前加 `MSYS_NO_PATHCONV=1`，也可用 `//tmp/...` 保持字面 `/tmp/...`。
+- **直接输出字节透明**：外部原生 Windows 程序写往管道/文件的字节原样透传（与 POSIX shell / Git Bash 一致，二进制安全）；如果原生程序默认按系统 ANSI 代码页（中文 Windows 为 GBK）写文字导致在 UTF-8 终端或调用方里显示乱码，请让程序输出 UTF-8：Python 用 `python -X utf8` 或 `PYTHONIOENCODING=utf-8`（或导出 `PYTHONUTF8=1`），其他程序使用各自的 UTF-8/代码页选项。
+- **命令替换与变量捕获**：`$(...)` / 反引号保留非 UTF-8 原始字节（GBK、二进制均不会被替换为 U+FFFD），与直接输出和后续管道保持逐字节一致。
+- **`ls` 引号风格**：支持 `-b` / `--quoting-style=escape`（空格与控制字符转义，可打印 UTF-8 保持原样）和 `-Q` / `--quoting-style=c`，两者同时出现时以最后出现的为准。
 
 ## Windows x64 实测性能
 

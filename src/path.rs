@@ -116,6 +116,73 @@ pub fn convert_arg(a: &str) -> String {
     convert_arg_w(a, true, None)
 }
 
+/// Per-command argument-conversion policy for native Windows programs.
+///
+/// Honours the MSYS/Git Bash opt-outs so tools that take remote POSIX paths (/tmp/...,
+/// /c/... as literals) are not silently rewritten:
+/// - `MSYS_NO_PATHCONV` (set to a non-empty value other than `0`) disables all conversion.
+/// - `MSYS2_ARG_CONV_EXCL` is a `;`-separated list of argument prefixes to leave untouched;
+///   `*` disables conversion for every argument, and a trailing `*` is accepted as a glob
+///   (e.g. `--remote=*`). Matching is done on the whole original argument before conversion.
+#[derive(Clone, Debug, Default)]
+pub struct ArgConv {
+    disabled: bool,
+    excl_all: bool,
+    excl_prefixes: Vec<String>,
+}
+
+impl ArgConv {
+    pub fn from_env_pairs<'a, I>(pairs: I) -> Self
+    where
+        I: IntoIterator<Item = (&'a str, &'a str)>,
+    {
+        let mut disabled = false;
+        let mut excl_raw: Option<String> = None;
+        for (k, v) in pairs {
+            if k.eq_ignore_ascii_case("MSYS_NO_PATHCONV") {
+                if !v.is_empty() && v != "0" {
+                    disabled = true;
+                }
+            } else if k.eq_ignore_ascii_case("MSYS2_ARG_CONV_EXCL") {
+                excl_raw = Some(v.to_string());
+            }
+        }
+        let mut excl_all = false;
+        let mut excl_prefixes = Vec::new();
+        if let Some(list) = excl_raw {
+            for tok in list.split(';') {
+                let tok = tok.trim();
+                if tok.is_empty() {
+                    continue;
+                }
+                if tok == "*" {
+                    excl_all = true;
+                } else if let Some(prefix) = tok.strip_suffix('*') {
+                    excl_prefixes.push(prefix.to_string());
+                } else {
+                    excl_prefixes.push(tok.to_string());
+                }
+            }
+        }
+        ArgConv { disabled, excl_all, excl_prefixes }
+    }
+
+    pub fn is_excluded(&self, arg: &str) -> bool {
+        if self.disabled || self.excl_all {
+            return true;
+        }
+        self.excl_prefixes.iter().any(|p| arg.starts_with(p.as_str()))
+    }
+
+    pub fn convert(&self, arg: &str) -> String {
+        if self.is_excluded(arg) {
+            arg.to_string()
+        } else {
+            convert_arg(arg)
+        }
+    }
+}
+
 /// Logical path normalisation: removes `.` and resolves `..` textually (like `cd` without -P).
 pub fn normalize(p: &Path) -> PathBuf {
     use std::path::Component;
@@ -170,6 +237,33 @@ mod tests {
         assert_eq!(convert_arg_w("/?", true, t), "/?");
         assert_eq!(convert_arg_w("s/a/b/", true, t), "s/a/b/");
         assert_eq!(convert_arg_w("/c/x", false, t), "/c/x");
+    }
+
+    #[test]
+    fn arg_conv_opt_out() {
+        let conv = ArgConv::from_env_pairs([("PATH", "x")]);
+        assert!(!conv.is_excluded("/tmp/a"));
+        // 默认行为保持不变：Windows 下转换 /tmp 到系统临时目录。
+        if IS_WIN {
+            let got = conv.convert("/tmp/a");
+            assert!(got.ends_with("\\a") && !got.starts_with('/'), "default converts /tmp: {}", got);
+        }
+        // MSYS_NO_PATHCONV=1 关闭全部转换（大小写不敏感的 Windows 环境变量名）。
+        let off = ArgConv::from_env_pairs([("msys_no_pathconv", "1")]);
+        assert!(off.is_excluded("/tmp/a"));
+        assert_eq!(off.convert("/tmp/a"), "/tmp/a");
+        assert_eq!(off.convert("--out=/tmp/a"), "--out=/tmp/a");
+        // MSYS_NO_PATHCONV=0 不关闭。
+        let zero = ArgConv::from_env_pairs([("MSYS_NO_PATHCONV", "0")]);
+        assert!(!zero.is_excluded("/tmp/a"));
+        // MSYS2_ARG_CONV_EXCL：* 关闭全部；前缀匹配只豁免命中的参数。
+        let all = ArgConv::from_env_pairs([("MSYS2_ARG_CONV_EXCL", "*")]);
+        assert!(all.is_excluded("/c/x"));
+        let some = ArgConv::from_env_pairs([("MSYS2_ARG_CONV_EXCL", "--remote=;/root")]);
+        assert!(some.is_excluded("--remote=/tmp/x"));
+        assert!(some.is_excluded("/root/x"));
+        assert!(!some.is_excluded("/tmp/x"));
+        assert!(!some.is_excluded("--local=/tmp/x"));
     }
     #[test]
     fn norm() {

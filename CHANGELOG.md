@@ -2,6 +2,16 @@
 
 All notable changes to `flash-sh` (distributed via `fl-bash`) are documented in this file.
 
+## [Unreleased] - 2026-12-20
+
+### Fixed
+- **Windows 参数路径转换支持 MSYS 兼容关闭开关（`src/path.rs`、`src/shell.rs`、`src/applets/sys_ops.rs`）**：新增 `ArgConv` 策略并在生成子进程参数时统一应用。`MSYS_NO_PATHCONV`（任意非空且不为 `0` 的值）关闭全部参数路径改写；`MSYS2_ARG_CONV_EXCL` 支持 `;` 分隔的前缀列表（`*` 关闭全部，尾部 `*` 视为通配，如 `--remote=*`），命中的原始参数原样传给原生程序。前缀赋值（`MSYS_NO_PATHCONV=1 cmd /tmp/x`）、导出变量（`export MSYS_NO_PATHCONV=1`）以及 `env MSYS_NO_PATHCONV=1 cmd /tmp/x` 均生效；默认行为保持不变（`/tmp/x` → `%TEMP%\x`，`//tmp/x` 仍为 `/tmp/x`）。便于把 `/tmp/...` 形式的远端 POSIX 路径交给 ssh/scp/sftp 或自研远程脚本而不再被静默改写成本地临时目录。
+- **命令替换保留非 UTF-8 原始字节（`src/expand.rs`）**：`$(...)` / 反引号的结果改为走 `encode_raw_bytes` 哨兵往返，不再用 `from_utf8_lossy` 把 GBK（如 Windows 原生程序的汉字输出）或二进制的非法 UTF-8 字节替换成 U+FFFD；`x=$(...); printf '%s' "$x"` 逐字节一致，`wc -c` 不再虚增。直接输出到管道/文件仍保持 POSIX 字节透明，shell 不做有损转码。
+- **`ls -b` / `--quoting-style=escape` 与 `--quoting-style=c`（`src/applets/fs_ops.rs`）**：实现 GNU `-b` 风格转义（空格写 `\ `，反斜杠/引号/控制字符按 C 转义，可打印 UTF-8 原样保留），`-b` 与 `-Q` 以最后出现者为准，覆盖短格式、`-l` 长格式（含符号链接目标）、`-m` 逗号格式与递归列表；此前 `-b` 报 `ls: unsupported option '-b'`。
+
+### Changed
+- **同步上游 `upstream/main` v1.0.10（22ac28f）**：合并 `9a38fa2` 的兼容性与性能修复（xargs UTF-16 命令预算分批、find/xargs 进程内快路径、awk 原地追加与正则 DFA 缓存、jq 宽对象索引、shell/builtins 17 项兼容修复等），保留本分支 `feat/missing-applets` 的全部新增 applet、`--serve` FSH2 守护进程与 Windows CRLF 处理；README 采用上游方案（`README.md` 中文，`README.en.md` 英文）。
+
 ## [1.1.0] - 2026-12-09
 
 ### Added

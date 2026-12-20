@@ -531,7 +531,9 @@ impl Shell {
         while buf.last() == Some(&b'\n') {
             buf.pop();
         }
-        String::from_utf8(buf).unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned())
+        // Keep non-UTF-8 (e.g. GBK output from native Windows programs or binary bytes) intact:
+        // encode_raw_bytes round-trips invalid bytes through sentinels instead of U+FFFD loss.
+        crate::shell::encode_raw_bytes(&buf)
     }
 
     // A quoted scalar nameref to a[@] can expand to zero or many fields.

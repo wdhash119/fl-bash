@@ -3410,6 +3410,14 @@ impl Shell {
     ) -> Result<std::process::Command, (i32, String)> {
         let name = &argv[0];
         let is_applet = matches!(resolved, Resolved::Applet);
+        let exported_env = if clear_env { Vec::new() } else { self.export_env() };
+        // Argument path-conversion policy: prefix assignments (temps) take part just like exported vars.
+        let arg_conv = path::ArgConv::from_env_pairs(
+            exported_env
+                .iter()
+                .chain(temps.iter())
+                .map(|(k, v)| (k.as_str(), v.as_str())),
+        );
         let mut cmd = match resolved {
             Resolved::NotFound => {
                 let has_sep = name.contains('/') || (path::IS_WIN && name.contains('\\'));
@@ -3433,10 +3441,10 @@ impl Shell {
                 // In particular, /x/,/x/p is a sed program, not a drive path.
                 if matches!(name.as_str(), "basename" | "dirname" | "expr" | "seq" | "tr" | "yes" | "printenv"
                     | "uname" | "whoami" | "sleep" | "sed" | "grep" | "egrep" | "fgrep"
-                    | "cat" | "head" | "tail" | "wc" | "cut" | "od" | "sort") {
+                    | "cat" | "head" | "tail" | "wc" | "cut" | "od" | "sort" | "env") {
                     c.args(&argv[1..]);
                 } else {
-                    for x in &argv[1..] { c.arg(path::convert_arg(x)); }
+                    for x in &argv[1..] { c.arg(arg_conv.convert(x)); }
                 }
                 c
             }
@@ -3462,7 +3470,7 @@ impl Shell {
                 }
                 let mut c = c.unwrap_or_else(|| std::process::Command::new(&p));
                 for x in &argv[1..] {
-                    c.arg(path::convert_arg(x));
+                    c.arg(arg_conv.convert(x));
                 }
                 c
             }
@@ -3479,10 +3487,8 @@ impl Shell {
         cmd.current_dir(&self.cwd);
         crate::umask::apply_to_command(&mut cmd);
         cmd.env_clear();
-        if !clear_env {
-            for (k, v) in self.export_env() {
-                cmd.env(k, v);
-            }
+        for (k, v) in exported_env {
+            cmd.env(k, v);
         }
         for (k, v) in temps {
             cmd.env(k, v);

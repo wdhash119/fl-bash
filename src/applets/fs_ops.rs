@@ -2116,6 +2116,7 @@ struct LsOpts {
     long: bool,
     comma: bool,
     quote: bool,
+    escape: bool,
     omit_owner: bool,
     omit_group: bool,
     numeric_ids: bool,
@@ -2132,7 +2133,31 @@ struct LsOpts {
     posix_blocks: bool,
 }
 
-fn push_ls_name(out: &mut String, name: &str, quote: bool) {
+fn push_ls_name(out: &mut String, name: &str, quote: bool, escape: bool) {
+    if escape {
+        // GNU `ls -b` / `--quoting-style=escape`: no surrounding quotes, but spaces and
+        // non-printable characters become C-style escapes; printable UTF-8 stays as is.
+        use std::fmt::Write as _;
+        for ch in name.chars() {
+            match ch {
+                '\\' => out.push_str("\\\\"),
+                '"' => out.push_str("\\\""),
+                ' ' => out.push_str("\\ "),
+                '\n' => out.push_str("\\n"),
+                '\r' => out.push_str("\\r"),
+                '\t' => out.push_str("\\t"),
+                '\x07' => out.push_str("\\a"),
+                '\x08' => out.push_str("\\b"),
+                '\x0b' => out.push_str("\\v"),
+                '\x0c' => out.push_str("\\f"),
+                c if (c as u32) < 0x20 || c == '\x7f' => {
+                    let _ = write!(out, "\\{:03o}", c as u32);
+                }
+                c => out.push(c),
+            }
+        }
+        return;
+    }
     if !quote {
         out.push_str(name);
         return;
@@ -2368,7 +2393,7 @@ fn fmt_ls_entry(
         ""
     };
     if !opts.long {
-        push_ls_name(out, name, opts.quote);
+        push_ls_name(out, name, opts.quote, opts.escape);
         out.push_str(suffix);
         if !opts.comma {
             out.push('\n');
@@ -2397,7 +2422,9 @@ fn fmt_ls_entry(
         let _ = write!(out, "{}????????? ?", tc);
         if !opts.omit_owner { out.push_str(" ?"); }
         if !opts.omit_group { out.push_str(" ?"); }
-        let _ = writeln!(out, " {:>8} {:>12} {}", "?", "?", name);
+        let mut nm = String::new();
+        push_ls_name(&mut nm, name, opts.quote, opts.escape);
+        let _ = writeln!(out, " {:>8} {:>12} {}", "?", "?", nm);
         return;
     };
     let ft = m.file_type();
@@ -2446,12 +2473,12 @@ fn fmt_ls_entry(
     } else {
         let _ = write!(out, " {} {:2} {:02}:{:02} ", MON[(mo - 1) as usize], d, h, mi);
     }
-    push_ls_name(out, name, opts.quote);
+    push_ls_name(out, name, opts.quote, opts.escape);
     out.push_str(suffix);
     if ftype == 'l' && !opts.deref {
         if let Ok(t) = fs::read_link(p) {
             out.push_str(" -> ");
-            push_ls_name(out, &t.to_string_lossy(), opts.quote);
+            push_ls_name(out, &t.to_string_lossy(), opts.quote, opts.escape);
         }
     }
     out.push('\n');
@@ -2541,12 +2568,12 @@ fn list_dir(disp: &str, p: &Path, opts: LsOpts, ignores: &[crate::pattern::Patte
         if opts.comma {
             for (idx, n) in names.iter().enumerate() {
                 if idx > 0 { out.push_str(", "); }
-                push_ls_name(out, n, opts.quote);
+                push_ls_name(out, n, opts.quote, opts.escape);
             }
             if !names.is_empty() { out.push('\n'); }
         } else {
             for n in &names {
-                push_ls_name(out, n, opts.quote);
+                push_ls_name(out, n, opts.quote, opts.escape);
                 out.push('\n');
             }
         }
@@ -2685,7 +2712,7 @@ fn list_dir(disp: &str, p: &Path, opts: LsOpts, ignores: &[crate::pattern::Patte
 #[inline(never)]
 pub fn ls_with_posix(args: &[String], io: &Io, cwd: &Path, posix_blocks: bool) -> i32 {
     let mut opts = LsOpts {
-        all: false, almost_all: false, long: false, comma: false, quote: false,
+        all: false, almost_all: false, long: false, comma: false, quote: false, escape: false,
         omit_owner: false, omit_group: false,
         numeric_ids: false, deref: false, recursive: false, reverse: false,
         sort_by: LsSort::Default, time_kind: 'm', human: false, dir_only: false,
@@ -2710,7 +2737,9 @@ pub fn ls_with_posix(args: &[String], io: &Io, cwd: &Path, posix_blocks: bool) -
                 "--directory" => opts.dir_only = true,
                 "--classify" => opts.classify = true,
                 "--dereference" => opts.deref = true,
-                "--quote-name" => opts.quote = true,
+                "--quote-name" => { opts.quote = true; opts.escape = false; }
+                "--quoting-style=escape" => { opts.escape = true; opts.quote = false; }
+                "--quoting-style=c" => { opts.quote = true; opts.escape = false; }
                 "--numeric-uid-gid" => { opts.long = true; opts.numeric_ids = true; }
                 "--group-directories-first" => opts.group_dirs_first = true,
                 "--ignore" => {
@@ -2748,7 +2777,8 @@ pub fn ls_with_posix(args: &[String], io: &Io, cwd: &Path, posix_blocks: bool) -
                             'A' => opts.almost_all = true,
                             'l' => { opts.long = true; opts.comma = false; }
                             'm' => { opts.comma = true; opts.long = false; }
-                            'Q' => opts.quote = true,
+                            'Q' => { opts.quote = true; opts.escape = false; }
+                            'b' => { opts.escape = true; opts.quote = false; }
                             'g' => { opts.long = true; opts.comma = false; opts.omit_owner = true; }
                             'o' => { opts.long = true; opts.comma = false; opts.omit_group = true; }
                             'n' => { opts.long = true; opts.comma = false; opts.numeric_ids = true; }
@@ -2781,7 +2811,7 @@ pub fn ls_with_posix(args: &[String], io: &Io, cwd: &Path, posix_blocks: bool) -
                                 ignore_pats.push(v);
                                 break;
                             }
-                            'C' | 'x' | 'q' | 'b' | 'i' | 's' | 'H' | 'k' => {
+                            'C' | 'x' | 'q' | 'i' | 's' | 'H' | 'k' => {
                                 io.errf(format_args!("ls: unsupported option '-{}'\n", c));
                                 return 2;
                             }

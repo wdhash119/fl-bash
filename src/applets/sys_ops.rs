@@ -1486,6 +1486,10 @@ pub fn env_main(args: &[String], io: &Io) -> i32 {
     if spec.cmd_idx >= args.len() {
         return emit_env_list(env_list, spec.nul, io);
     }
+    // `env MSYS_NO_PATHCONV=1 cmd /tmp/x` must honour the same opt-out as exported vars.
+    let arg_conv = path::ArgConv::from_env_pairs(
+        env_list.iter().map(|(k, v)| (k.as_str(), v.as_str())),
+    );
     let prog = &args[spec.cmd_idx];
     let rest = &args[spec.cmd_idx + 1..];
     let cwd = if let Some(ref d) = spec.chdir {
@@ -1508,7 +1512,7 @@ pub fn env_main(args: &[String], io: &Io) -> i32 {
     } else {
         let mut c = std::process::Command::new(path::to_native(prog));
         for a in rest {
-            c.arg(path::convert_arg(a));
+            c.arg(arg_conv.convert(a));
         }
         c
     };
