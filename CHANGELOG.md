@@ -2,7 +2,7 @@
 
 All notable changes to `flash-sh` (distributed via `fl-bash`) are documented in this file.
 
-## [Unreleased] - 2026-12-20
+## [1.1.1] - 2026-12-23
 
 ### Fixed
 - **trap 动作的语法错误不再污染退出码或中断脚本（`src/shell.rs`）**：`run_exit_trap` / `run_trap` / `after_builtin` 此前把动作解析失败返回的 `Flow::Exit(2)` 当成动作内显式 `exit N`，导致 EXIT trap 写错引号时整个脚本以 2 退出、ERR/DEBUG/信号 trap 写错时直接中断后续命令。现改为先解析后执行（`run_trap_source`）：解析错误按 bash 的上下文前缀（`exit trap:` / `error trap:` / `debug trap:` / `trap:`，RETURN 静默）报告到 stderr，保留原退出码并继续执行；只有动作内真正的 `exit N` 才传播。显式 `exit`、`false` 等边界行为不变。

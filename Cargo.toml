@@ -1,6 +1,6 @@
 [package]
 name = "flash-sh"
-version = "1.1.0"
+version = "1.1.1"
 edition = "2021"
 license = "MIT"
 repository = "https://github.com/LarryE135/fl-bash"
