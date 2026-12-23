@@ -334,16 +334,22 @@ impl P {
     fn err<X>(&self, msg: &'static str) -> PR<X> {
         Err(XErr { msg, at: self.lasttp() as usize, end: None })
     }
-    /// step to the next token; reading a bad token is an error right here, like bash's readtok
+    /// step to the next token; a bad token is classified by its position instead:
+    /// operand position reports `operand expected`, operator position reports the
+    /// token's own message (bash's readtok does the same)
     fn bump(&mut self) -> PR<()> {
         self.i += 1;
-        self.check_bad()
-    }
-    fn check_bad(&self) -> PR<()> {
-        if let Some(T::Bad(m, end)) = self.t.get(self.i) {
-            return Err(XErr { msg: m, at: self.lasttp() as usize, end: Some(*end as usize) });
-        }
         Ok(())
+    }
+    /// A bad token met where an operand is expected: bash reports the generic
+    /// `operand expected` for unknown operator characters, but keeps specific
+    /// diagnostics (value too great for base, bad array subscript) as they are.
+    fn bad_operand(&self, m: &'static str, end: u32) -> XErr {
+        if m == "syntax error: invalid arithmetic operator" {
+            XErr { msg: "syntax error: operand expected", at: self.lasttp() as usize, end: None }
+        } else {
+            XErr { msg: m, at: self.lasttp() as usize, end: Some(end as usize) }
+        }
     }
     /// `[...]` after a name: the subscript as its own expression
     fn subscript(&mut self) -> PR<Option<Box<E>>> {
@@ -418,6 +424,10 @@ impl P {
         loop {
             let op = match self.peek() {
                 Some(T::Op(o)) => *o,
+                // a bad token right after a complete operand: operator position
+                Some(T::Bad(m, end)) => {
+                    return Err(XErr { msg: m, at: self.lasttp() as usize, end: Some(*end as usize) });
+                }
                 _ => break,
             };
             let (p, right) = match prec(op) {
@@ -493,7 +503,10 @@ impl P {
                 self.bump()?;
                 Ok(e)
             }
-            _ => self.err("syntax error: operand expected"),
+            _ => match self.peek() {
+                Some(T::Bad(m, end)) => Err(self.bad_operand(m, *end)),
+                _ => self.err("syntax error: operand expected"),
+            },
         }
     }
 }
@@ -527,7 +540,6 @@ pub fn compile(src: &str) -> Result<Option<Compiled>, String> {
     }
     let mut p = P { t: toks, offs, i: 0, depth: 0 };
     let parsed = (|| {
-        p.check_bad()?;
         let e = p.comma()?;
         if p.i < p.t.len() {
             return p.err("syntax error in expression");

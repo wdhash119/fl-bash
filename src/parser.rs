@@ -1252,9 +1252,11 @@ impl Parser {
                                 push_lit(&mut parts, '\\');
                             }
                         }
-                        (Mode::Arith, Some(n)) => {
-                            self.pos += 1;
-                            push_lit(&mut parts, n);
+                        (Mode::Arith, Some(_)) => {
+                            // bash's arithmetic lexer has no backslash escapes: keep the
+                            // backslash literally (it becomes an invalid operator token);
+                            // line continuations above are still removed
+                            push_lit(&mut parts, '\\');
                         }
                     }
                 }

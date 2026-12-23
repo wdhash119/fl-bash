@@ -2026,3 +2026,76 @@ fn v110_parse_diagnostic_prefix_regressions() {
         String::from_utf8_lossy(&o.stderr)
     );
 }
+
+/// 2026-12-23 round 2: ERR/DEBUG trap parse-error line offsets (bash reports the trigger
+/// line plus the action-internal offset; EXIT/signal use the action line), the caller line
+/// restored after a function returns (`$LINENO` and an ERR trap on the call site), and
+/// arithmetic bad-token wording by position (operand expected vs invalid operator).
+#[test]
+fn v110_trap_line_and_arith_position_regressions() {
+    let w = Work::new();
+
+    // ERR trap parse error: trigger line 2 + (action line 1 - 1) = 2
+    let o = w.check(&["-c", "trap 'echo \"unbalanced' ERR\nfalse\necho after"], 0, "after\n");
+    assert_eq!(
+        String::from_utf8_lossy(&o.stderr),
+        "flash-sh: error trap: line 2: unexpected EOF while looking for matching `\"'\n"
+    );
+    // multi-line action, error on action line 2, triggered from line 3 -> 4
+    let o = w.check(&["-c", "trap 'echo ok\necho \"unbalanced' ERR\nfalse\necho after"], 0, "after\n");
+    assert_eq!(
+        String::from_utf8_lossy(&o.stderr),
+        "flash-sh: error trap: line 4: unexpected EOF while looking for matching `\"'\n"
+    );
+    // DEBUG trap: same trigger-relative numbering
+    let o = w.check(&["-c", "trap 'echo \"unbalanced' DEBUG\necho body"], 0, "body\n");
+    assert_eq!(
+        String::from_utf8_lossy(&o.stderr),
+        "flash-sh: debug trap: line 2: unexpected EOF while looking for matching `\"'\n"
+    );
+    // EXIT trap: action-internal line, unaffected by the trigger
+    let o = w.check(&["-c", "trap 'echo ok\necho \"unbalanced' EXIT\necho body"], 0, "body\n");
+    assert_eq!(
+        String::from_utf8_lossy(&o.stderr),
+        "flash-sh: exit trap: line 2: unexpected EOF while looking for matching `\"'\n"
+    );
+    // ERR trap fired when a function returns non-zero: the call line (5) is reported
+    let o = w.check(
+        &["-c", "f() {\n  false\n}\ntrap 'echo \"unbalanced' ERR\nf\necho after"],
+        0,
+        "after\n",
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&o.stderr),
+        "flash-sh: error trap: line 5: unexpected EOF while looking for matching `\"'\n"
+    );
+    // $LINENO inside the ERR trap sees the call line, not the last body line
+    // (the script's final command is f, so the script itself exits with false's status)
+    w.check(
+        &["-c", "f() {\n  echo in\n  false\n}\ntrap 'echo \"lineno=$LINENO\"' ERR\nf"],
+        1,
+        "in\nlineno=6\n",
+    );
+
+    // arithmetic bad token in operand position -> operand expected
+    let o = w.check(&["-c", "echo $(( '1' + 1 ))"], 1, "");
+    assert_eq!(
+        String::from_utf8_lossy(&o.stderr),
+        "flash-sh: line 1: '1' + 1 : syntax error: operand expected (error token is \"'1' + 1 \")\n"
+    );
+    let o = w.check(&["-c", "echo $(( @ 1 ))"], 1, "");
+    assert!(String::from_utf8_lossy(&o.stderr).contains("syntax error: operand expected (error token is \"@ 1 \")"));
+    let o = w.check(&["-c", "echo $(( 1 + @ ))"], 1, "");
+    assert!(String::from_utf8_lossy(&o.stderr).contains("syntax error: operand expected (error token is \"@ \")"));
+    // in operator position -> invalid arithmetic operator
+    let o = w.check(&["-c", "echo $(( 1 @ 2 ))"], 1, "");
+    assert!(String::from_utf8_lossy(&o.stderr).contains("syntax error: invalid arithmetic operator (error token is \"@ 2 \")"));
+    // specific diagnostics survive in operand position
+    let o = w.check(&["-c", "echo $(( 0b ))"], 1, "");
+    assert!(String::from_utf8_lossy(&o.stderr).contains("value too great for base (error token is \"0b\")"));
+    // backslash is a literal character in arithmetic (no shell-style escaping)
+    let o = w.check(&["-c", "echo $(( 1 \\+ 2 ))"], 1, "");
+    assert!(String::from_utf8_lossy(&o.stderr).contains("invalid arithmetic operator (error token is \"\\+ 2 \")"));
+    let o = w.check(&["-c", "echo $(( \\ 1 ))"], 1, "");
+    assert!(String::from_utf8_lossy(&o.stderr).contains("operand expected (error token is \"\\ 1 \")"));
+}

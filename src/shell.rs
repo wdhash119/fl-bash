@@ -3323,6 +3323,9 @@ impl Shell {
         let saved = std::mem::replace(&mut self.pos, argv[1..].to_vec());
         let saved_pos_replaced = std::mem::replace(&mut self.pos_replaced, false);
         let saved_optind_local = std::mem::replace(&mut self.optind_local, false);
+        // bash restores the caller's line when the function returns: `$LINENO` and an ERR
+        // trap that fires on the call site see the call line, not the last body line
+        let saved_line = self.line;
         let saved_getopts_sub = self.getopts_sub;
         // reuse an emptied local-variable table (keeps its allocation) instead of a new one per call
         let frame = FRAME_POOL.with(|p| p.borrow_mut().pop()).unwrap_or_default();
@@ -3348,6 +3351,7 @@ impl Shell {
         self.loop_depth = saved_loop;
         self.func_depth -= 1;
         self.call_frames.pop();
+        self.line = saved_line;
         if std::mem::replace(&mut self.optind_local, saved_optind_local) {
             self.getopts_sub = saved_getopts_sub;
         }
@@ -4030,7 +4034,7 @@ impl Shell {
     /// failed trap command, not a fatal parse error. Only an explicit `exit N`
     /// inside the action propagates as `Flow::Exit`. RETURN actions are silent on
     /// parse errors, matching bash.
-    fn run_trap_source(&mut self, cmd: &str, io: &Io, ctx: &str) -> R<i32> {
+    fn run_trap_source(&mut self, cmd: &str, io: &Io, ctx: &str, line_base: usize) -> R<i32> {
         let (parsed, warnings) = crate::parser::parse_script_collect(cmd);
         for (line, msg) in warnings {
             let saved = self.line;
@@ -4044,7 +4048,11 @@ impl Shell {
             Err(e) => {
                 if !ctx.is_empty() {
                     let name = self.err_script_name();
-                    io.errf(format_args!("{}: {}line {}: {}\n", name, ctx, e.line, e.msg));
+                    // bash reports ERR/DEBUG trap parse errors relative to the line that
+                    // triggered the trap (trigger + action line - 1); EXIT and signal
+                    // traps use the action-internal line as is
+                    let reported = if line_base > 0 && e.line > 0 { line_base + e.line - 1 } else { e.line };
+                    io.errf(format_args!("{}: {}line {}: {}\n", name, ctx, reported, e.msg));
                 }
                 Ok(self.status)
             }
@@ -4062,7 +4070,7 @@ impl Shell {
                 return None;
             }
             let st = self.status;
-            let r = self.run_trap_source(&t, io, "exit trap: ");
+            let r = self.run_trap_source(&t, io, "exit trap: ", 0);
             self.status = st;
             self.traps.remove("EXIT");
             if let Err(Flow::Exit(n)) = r {
@@ -4115,7 +4123,8 @@ impl Shell {
         let line = self.line;
         let saved_ps = self.globals.get("PIPESTATUS").cloned();
         self.trap_line = Some(line);
-        let r = self.run_trap_source(&cmd, io, trap_err_ctx(name));
+        let base = if name == "ERR" || name == "DEBUG" { line } else { 0 };
+        let r = self.run_trap_source(&cmd, io, trap_err_ctx(name), base);
         self.trap_line = None;
         self.in_trap = false;
         self.status = st;
@@ -4134,7 +4143,7 @@ impl Shell {
         let pend: Vec<String> = SIG_TRAP_PENDING.with(|p| std::mem::take(&mut *p.borrow_mut()));
         for cmd in pend {
             let st = self.status;
-            let r = self.run_trap_source(&cmd, io, "trap: ");
+            let r = self.run_trap_source(&cmd, io, "trap: ", 0);
             self.status = st;
             if let Err(Flow::Exit(n)) = r {
                 return Err(Flow::Exit(n));
