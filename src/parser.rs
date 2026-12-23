@@ -23,12 +23,16 @@ struct PendingHeredoc {
     strip_tabs: bool,
     quoted: bool,
     slot: Arc<OnceLock<Word>>,
+    /// line the `<<` operator appeared on (for the missing-delimiter warning)
+    line: usize,
 }
 
 pub struct Parser {
     s: Vec<char>,
     pos: usize,
     pending: Vec<PendingHeredoc>,
+    /// non-fatal diagnostics collected while parsing (e.g. unterminated here-doc)
+    pub warnings: Vec<(usize, String)>,
     line_memo: (usize, usize),
     extglob_memo: (usize, bool),
     /// inside `[[ ]]`: extglob groups are always recognised there (as in bash)
@@ -55,17 +59,31 @@ pub fn is_name(s: &str) -> bool {
 }
 
 pub fn parse_script(src: &str) -> PResult<Program> {
+    parse_script_collect(src).0
+}
+
+/// Parse a whole script and also return non-fatal diagnostics: currently a here-document
+/// whose delimiter never appeared before end of input (bash prints a warning and keeps
+/// going with an empty/already-read body).
+pub fn parse_script_collect(src: &str) -> (PResult<Program>, Vec<(usize, String)>) {
     let mut p = Parser::new(src);
-    let prog = p.parse_list(&|_| false)?;
-    p.skip_ws_nl()?;
-    if p.pos < p.s.len() {
-        return Err(p.unexpected());
-    }
-    if let Some(h) = p.pending.first() {
-        // here-doc at end of input with no newline: body is empty
-        let _ = h.slot.set(Word { parts: vec![] });
-    }
-    Ok(prog)
+    let r = (|| -> PResult<Program> {
+        let prog = p.parse_list(&|_| false)?;
+        p.skip_ws_nl()?;
+        if p.pos < p.s.len() {
+            return Err(p.unexpected());
+        }
+        if let Some(h) = p.pending.first() {
+            // here-doc at end of input with no newline: body is empty
+            let _ = h.slot.set(Word { parts: vec![] });
+            let msg = format!("warning: here-document at line {} delimited by end-of-file (wanted `{}')", h.line, h.delim);
+            let ln = p.line();
+            p.warnings.push((ln, msg));
+        }
+        Ok(prog)
+    })();
+    let warnings = std::mem::take(&mut p.warnings);
+    (r, warnings)
 }
 
 /// The subscript text of an indirect target (`${!x}` with `x='arr[SUB]'`), read as one word
@@ -81,7 +99,7 @@ pub fn parse_subscript(src: &str) -> PResult<Word> {
 
 impl Parser {
     pub fn new(src: &str) -> Parser {
-        Parser { s: src.chars().collect(), pos: 0, pending: vec![], line_memo: (0, 1), extglob_memo: (0, false), in_cond: false, depth: 0 }
+        Parser { s: src.chars().collect(), pos: 0, pending: vec![], warnings: vec![], line_memo: (0, 1), extglob_memo: (0, false), in_cond: false, depth: 0 }
     }
 
     fn enter_depth<T>(&mut self, f: impl FnOnce(&mut Self) -> PResult<T>) -> PResult<T> {
@@ -263,7 +281,12 @@ impl Parser {
                 body.push_str(if crlf { cmp } else { &line });
                 body.push('\n');
             }
-            let _ = found; // bash only warns when the delimiter is missing
+            if !found {
+                // bash warns on stderr when the delimiter never appears before end of input
+                let msg = format!("warning: here-document at line {} delimited by end-of-file (wanted `{}')", h.line, h.delim);
+                let ln = self.line();
+                self.warnings.push((ln, msg));
+            }
             let w = if h.quoted {
                 Word { parts: vec![WordPart::SQ(body)] }
             } else {
@@ -978,7 +1001,8 @@ impl Parser {
                     let quoted = target.parts.iter().any(|p| !matches!(p, WordPart::Lit(_)));
                     let delim = word_raw_text(&target.parts);
                     let slot = Arc::new(OnceLock::new());
-                    self.pending.push(PendingHeredoc { delim, strip_tabs: strip, quoted, slot: slot.clone() });
+                    let hline = self.line();
+                    self.pending.push(PendingHeredoc { delim, strip_tabs: strip, quoted, slot: slot.clone(), line: hline });
                     return Ok(Redir { fd, fd_var, op: op.clone(), target, heredoc: Some(slot) });
                 }
                 return Ok(Redir { fd, fd_var, op: op.clone(), target, heredoc: None });
@@ -1235,21 +1259,32 @@ impl Parser {
                     }
                 }
                 '\'' if matches!(mode, Mode::Normal | Mode::Assign | Mode::Param) => {
+                    let qline = self.line();
                     self.pos += 1;
                     let start = self.pos;
                     while self.pos < self.s.len() && self.s[self.pos] != '\'' {
                         self.pos += 1;
                     }
                     if self.pos >= self.s.len() {
-                        return self.err("unexpected EOF while looking for matching `''");
+                        // bash reports the line the quote opened on
+                        return Err(ParseError { msg: "unexpected EOF while looking for matching `''".into(), line: qline, incomplete: true });
                     }
                     let t: String = self.s[start..self.pos].iter().collect();
                     self.pos += 1;
                     parts.push(WordPart::SQ(t));
                 }
                 '"' if mode != Mode::Heredoc && mode != Mode::DQ => {
+                    let qline = self.line();
                     self.pos += 1;
-                    let inner = self.parse_parts(Mode::DQ, &|p: &Parser| p.peek() == Some('"'))?;
+                    let inner = match self.parse_parts(Mode::DQ, &|p: &Parser| p.peek() == Some('"')) {
+                        Ok(v) => v,
+                        Err(mut e) => {
+                            // only a DQ-level EOF is blamed on the opening quote's line;
+                            // nested unterminated $( reports the EOF line, as in bash
+                            if e.msg.contains("matching `\"'") { e.line = qline; }
+                            return Err(e);
+                        }
+                    };
                     self.pos += 1; // closing quote
                     parts.push(WordPart::DQ(inner));
                 }
@@ -1257,11 +1292,12 @@ impl Parser {
                     self.parse_dollar(mode, &mut parts)?;
                 }
                 '`' => {
+                    let qline = self.line();
                     self.pos += 1;
                     let mut raw = String::new();
                     loop {
                         match self.peek() {
-                            None => return self.err("unexpected EOF while looking for matching ``'"),
+                            None => return Err(ParseError { msg: "unexpected EOF while looking for matching ``'".into(), line: qline, incomplete: true }),
                             Some('`') => {
                                 self.pos += 1;
                                 break;
@@ -1333,20 +1369,41 @@ impl Parser {
         let n = self.peek_at(1);
         match n {
             Some('\'') if matches!(mode, Mode::Normal | Mode::Assign | Mode::Param) => {
+                let qline = self.line();
                 self.pos += 2;
-                let s = self.read_ansi_c()?;
+                let s = match self.read_ansi_c() {
+                    Ok(s) => s,
+                    Err(mut e) => {
+                        if e.msg.starts_with("unexpected EOF") { e.line = qline; }
+                        return Err(e);
+                    }
+                };
                 parts.push(WordPart::SQ(s));
             }
             Some('"') if matches!(mode, Mode::Normal | Mode::Assign | Mode::Param) => {
+                let qline = self.line();
                 self.pos += 2;
-                let inner = self.parse_parts(Mode::DQ, &|p: &Parser| p.peek() == Some('"'))?;
+                let inner = match self.parse_parts(Mode::DQ, &|p: &Parser| p.peek() == Some('"')) {
+                    Ok(v) => v,
+                    Err(mut e) => {
+                        if e.msg.contains("matching `\"'") { e.line = qline; }
+                        return Err(e);
+                    }
+                };
                 self.pos += 1;
                 parts.push(WordPart::DQ(inner));
             }
             Some('(') if self.peek_at(2) == Some('(') => {
+                let qline = self.line();
                 let save = self.pos;
                 self.pos += 3;
-                let inner = self.parse_arith_until_close()?;
+                let inner = match self.parse_arith_until_close() {
+                    Ok(v) => v,
+                    Err(mut e) => {
+                        if e.msg.starts_with("unexpected EOF") { e.line = qline; }
+                        return Err(e);
+                    }
+                };
                 match inner {
                     Some(w) => parts.push(WordPart::Arith(w)),
                     None => {
@@ -1404,7 +1461,7 @@ impl Parser {
         let mut depth = 0i32;
         loop {
             let c = match self.peek() {
-                None => return self.err("unexpected EOF while looking for matching `))'"),
+                None => return self.err("unexpected EOF while looking for matching `)'"),
                 Some(c) => c,
             };
             if c == ')' && depth == 0 {
@@ -1438,6 +1495,9 @@ impl Parser {
         let prog = self.parse_list(&|p| p.peek() == Some(')'))?;
         self.skip_ws_nl()?;
         if self.peek() != Some(')') {
+            if self.peek().is_none() {
+                return self.err("unexpected EOF while looking for matching `)'");
+            }
             return Err(self.unexpected());
         }
         self.pos += 1;
@@ -1600,7 +1660,12 @@ impl Parser {
                 _ => {}
             }
         }
-        self.err("bad substitution")
+        // EOF: bash blames the line `${` opened on and reports a missing `}`
+        let mut line = 1usize;
+        for &c in &self.s[..open_pos.min(self.s.len())] {
+            if c == '\n' { line += 1; }
+        }
+        Err(ParseError { msg: "unexpected EOF while looking for matching `}'".into(), line, incomplete: true })
     }
 
     fn parse_brace_param_inner(&mut self, mode: Mode) -> PResult<ParamExp> {

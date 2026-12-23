@@ -152,10 +152,19 @@ pub fn run(sh: &mut Shell, argv: &[String], io: &Io) -> R<i32> {
             if src.trim().is_empty() {
                 return Ok(0);
             }
-            return match crate::parser::parse_script(&src) {
+            let (parsed, warnings) = crate::parser::parse_script_collect(&src);
+            for (line, msg) in warnings {
+                let saved = sh.line;
+                sh.line = line;
+                sh.errmsg(io, &msg);
+                sh.line = saved;
+            }
+            return match parsed {
                 Ok(p) => sh.run_program_top(&p, io, false),
                 Err(e) => {
-                    sh.err_kv(io, "eval", &(e.msg));
+                    // bash's eval diagnostics read `name: eval: line N: message`
+                    let name = sh.err_script_name();
+                    io.errf(format_args!("{}: eval: line {}: {}\n", name, e.line, e.msg));
                     Ok(2)
                 }
             };
@@ -2466,6 +2475,14 @@ pub fn declare(sh: &mut Shell, cmd: &str, args: Vec<DeclArg<'_>>, io: &Io) -> R<
         return Ok(st);
     }
     if items.is_empty() {
+        // bash: attribute flags filter the listing (declare -u / -l / -c / -i / -a / -A / -n)
+        let attr_match = |v: &Var| -> bool {
+            if flags_on.contains('a') && !matches!(v.val, Value::Arr(_)) { return false; }
+            if flags_on.contains('A') && !matches!(v.val, Value::Assoc(_)) { return false; }
+            if flags_on.contains('i') && !v.integer { return false; }
+            if flags_on.contains('n') && !v.nref { return false; }
+            !['u', 'l', 'c'].iter().any(|&c| flags_on.contains(c) && v.case != c as u8)
+        };
         if cmd == "local" {
             // Print ONLY variables in the current function's local frame (never globals/env).
             if let Some(frame) = sh.locals.last() {
@@ -2474,6 +2491,7 @@ pub fn declare(sh: &mut Shell, cmd: &str, args: Vec<DeclArg<'_>>, io: &Io) -> R<
                 for (k, v) in vars {
                     if export && !v.exported { continue; }
                     if readonly && !v.readonly { continue; }
+                    if !attr_match(v) { continue; }
                     io.outf(format_args!("{}\n", describe_var(k, v)));
                 }
             }
@@ -2487,6 +2505,7 @@ pub fn declare(sh: &mut Shell, cmd: &str, args: Vec<DeclArg<'_>>, io: &Io) -> R<
             if readonly && !v.readonly {
                 continue;
             }
+            if !attr_match(v) { continue; }
             io.outf(format_args!("{}\n", describe_var(k, v)));
         }
         return Ok(0);
@@ -2536,6 +2555,15 @@ pub fn declare(sh: &mut Shell, cmd: &str, args: Vec<DeclArg<'_>>, io: &Io) -> R<
         if flags_on.contains('p') {
             match temp_env.as_ref().and_then(|m| m.get(&name)).or_else(|| sh.lookup_raw(&name)) {
                 Some(v) => {
+                    if v.unset {
+                        // dynamic specials (RANDOM / SRANDOM / BASHPID / HISTCMD) keep an unset
+                        // placeholder carrying the integer attribute; show the computed value
+                        if let Some(val) = sh.get_str(&name) {
+                            let filled = Var { val: Value::Str(val), unset: false, ..v.clone() };
+                            io.outf(format_args!("{}\n", describe_var(&name, &filled)));
+                            continue;
+                        }
+                    }
                     io.outf(format_args!("{}\n", describe_var(&name, v)));
                 }
                 None => {
@@ -2584,7 +2612,7 @@ pub fn declare(sh: &mut Shell, cmd: &str, args: Vec<DeclArg<'_>>, io: &Io) -> R<
             st = 1;
             continue;
         }
-        if flags_on.contains(['a', 'A', 'i', 'l', 'u']) || flags_off.contains(['i', 'l', 'u']) {
+        if flags_on.contains(['a', 'A', 'i', 'l', 'u', 'c']) || flags_off.contains(['i', 'l', 'u', 'c']) {
             if sh.binding(&name, global).is_none() {
                 sh.globals.insert(name.clone(), Var { unset: true, ..Var::new(String::new()) });
             }
@@ -2604,12 +2632,16 @@ pub fn declare(sh: &mut Shell, cmd: &str, args: Vec<DeclArg<'_>>, io: &Io) -> R<
                 }
                 if flags_on.contains('i') { v.integer = true; }
                 if flags_off.contains('i') { v.integer = false; }
-                match (flags_on.contains('u'), flags_on.contains('l')) {
-                    (true, false) => v.case = b'u',
-                    (false, true) => v.case = b'l',
-                    (true, true) => v.case = 0,
-                    _ if v.case != 0 && flags_off.contains(v.case as char) => v.case = 0,
-                    _ => {}
+                // bash: exactly one case flag sets the attribute; two or more
+                // cancel out entirely; +flag clears a matching attribute. Changing
+                // the attribute never re-converts the already stored value.
+                let case_flags = flags_on.contains('u') as u8 + flags_on.contains('l') as u8 + flags_on.contains('c') as u8;
+                if case_flags == 1 {
+                    v.case = if flags_on.contains('u') { b'u' } else if flags_on.contains('l') { b'l' } else { b'c' };
+                } else if case_flags > 1 {
+                    v.case = 0;
+                } else if v.case != 0 && flags_off.contains(v.case as char) {
+                    v.case = 0;
                 }
             }
         }
@@ -3106,10 +3138,18 @@ fn source(sh: &mut Shell, args: &[String], io: &Io) -> R<i32> {
         source: std::sync::Arc::from(file.as_str()),
         call_line: sh.line,
     });
-    let mut r = match crate::parser::parse_script(&src) {
+    let (parsed, warnings) = crate::parser::parse_script_collect(&src);
+    for (line, msg) in warnings {
+        let saved = sh.line;
+        sh.line = line;
+        sh.errmsg(io, &msg);
+        sh.line = saved;
+    }
+    let mut r = match parsed {
         Ok(prog) => sh.run_program_top(&prog, io, true),
         Err(e) => {
-            sh.errf(io, format_args!("{}: line {}: {}", file, e.line, e.msg));
+            // bash reports a sourced file's parse error as `file: line N: message`
+            io.errf(format_args!("{}: line {}: {}\n", file, e.line, e.msg));
             Ok(2)
         }
     };

@@ -1386,15 +1386,19 @@ fn path_conversion_opt_out_is_wired_to_child_argv() {
 #[cfg(windows)]
 #[test]
 fn windows_crlf_handling() {
-    // Multi-line command substitution normalizes CRLF -> LF while preserving standalone CR
+    // Command substitution keeps internal CRLF verbatim (byte-exact capture) and only
+    // strips a trailing newline, plus the CR of a trailing CRLF pair (Git Bash semantics)
     assert_eq!(
         out("for x in $(printf 'a\\r\\nb\\r\\nc\\r\\n'); do printf '[%s]' \"$x\"; done"),
-        "[a][b][c]"
+        "[a\r][b\r][c]"
     );
     assert_eq!(
         out("x=$(printf 'a\\rb\\r\\n'); printf '%s' \"$x\""),
         "a\rb"
     );
+    assert_eq!(out("x=$(printf 'a\\r\\nb\\r\\n'); printf '%s' \"$x\""), "a\r\nb");
+    assert_eq!(out("x=$(printf 'hello\\r\\n'); echo ${#x}"), "5\n");
+    assert_eq!(out("x=$(printf 'abc\\r\\r\\n'); echo ${#x}"), "4\n");
 
     // mapfile -t / readarray -t strip CR before LF on Windows
     assert_eq!(
@@ -1420,4 +1424,23 @@ fn windows_crlf_handling() {
     assert_eq!(out("printf 'a\\r\\nb\\r\\n' | paste -sd,"), "a,b\n");
     assert_eq!(out("comm -12 <(printf 'a\\r\\nb\\r\\n') <(printf 'a\\nb\\n')"), "a\nb\n");
     assert_eq!(out("join <(printf '1 a\\r\\n') <(printf '1 b\\r\\n')"), "1 a b\n");
+
+    // sed -i keeps the file's dominant line ending: CRLF stays CRLF, LF stays LF,
+    // and --binary data never gets a doubled CR on write-back
+    let td = std::env::temp_dir().join(format!("flash-sh-sed-i-crlf-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&td);
+    std::fs::create_dir_all(&td).unwrap();
+    std::fs::write(td.join("c.txt"), b"foo\r\nbar\r\n").unwrap();
+    let (_, e, rc) = run_with_err("sed -i 's/foo/FOO/' c.txt", &td);
+    assert_eq!(rc, 0, "{}", e);
+    assert_eq!(std::fs::read(td.join("c.txt")).unwrap(), b"FOO\r\nbar\r\n");
+    std::fs::write(td.join("l.txt"), b"foo\nbar\n").unwrap();
+    let (_, _, rc) = run_with_err("sed -i 's/foo/FOO/' l.txt", &td);
+    assert_eq!(rc, 0);
+    assert_eq!(std::fs::read(td.join("l.txt")).unwrap(), b"FOO\nbar\n");
+    std::fs::write(td.join("b.txt"), b"foo\r\nbar\r\n").unwrap();
+    let (_, _, rc) = run_with_err("sed -b -i 's/bar/BAZ/' b.txt", &td);
+    assert_eq!(rc, 0);
+    assert_eq!(std::fs::read(td.join("b.txt")).unwrap(), b"foo\r\nBAZ\r\n");
+    let _ = std::fs::remove_dir_all(&td);
 }

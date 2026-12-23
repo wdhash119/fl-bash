@@ -1865,3 +1865,164 @@ echo
         ),
     );
 }
+
+/// 2026-12-23 audit: a malformed trap action must not corrupt the exit status or
+/// abort the script (bash reports it with a trap context prefix and carries on);
+/// `declare -c` capitalises the first character; attribute flags filter listings.
+#[test]
+fn v110_trap_and_declare_audit_regressions() {
+    let w = Work::new();
+
+    // --- trap action parse errors: status preserved, execution continues ---
+    let o = w.check(&["-c", "trap 'echo \"unbalanced' EXIT; echo body"], 0, "body\n");
+    let err = String::from_utf8_lossy(&o.stderr);
+    assert!(err.contains("exit trap: "), "{err}");
+    assert!(err.contains("unexpected EOF"), "{err}");
+    // the script's own exit status survives a broken EXIT trap
+    w.check(&["-c", "trap 'echo \"unbalanced' EXIT; exit 4"], 4, "");
+    w.check(&["-c", "trap 'if then' EXIT; echo body"], 0, "body\n");
+    // ERR trap: error reported, following commands still run
+    let o = w.check(&["-c", "trap 'echo \"unbalanced' ERR; false; echo after"], 0, "after\n");
+    assert!(String::from_utf8_lossy(&o.stderr).contains("error trap: "));
+    // DEBUG trap: same, with its own prefix
+    let o = w.check(&["-c", "trap 'echo \"unbalanced' DEBUG; echo body"], 0, "body\n");
+    assert!(String::from_utf8_lossy(&o.stderr).contains("debug trap: "));
+    // signal trap: continues after a malformed action
+    let o = w.check(&["-c", "trap 'echo \"unbalanced' USR1; kill -USR1 $$; echo after"], 0, "after\n");
+    assert!(String::from_utf8_lossy(&o.stderr).contains("trap: "));
+    // RETURN trap: bash is silent about parse errors in the action
+    let o = w.check(&["-c", "f() { echo in; }; trap 'if then' RETURN; f; echo after"], 0, "in\nafter\n");
+    assert!(o.stderr.is_empty(), "{:?}", String::from_utf8_lossy(&o.stderr));
+
+    // --- explicit exit inside a trap still propagates; failing commands do not ---
+    w.check(&["-c", "trap 'exit 5' EXIT; echo body"], 5, "body\n");
+    w.check(&["-c", "trap 'exit 7' EXIT; exit 3"], 7, "");
+    w.check(&["-c", "trap 'false' EXIT; exit 4"], 4, "");
+    // valid nested-quote trap actions keep working
+    w.check(&["-c", "trap 'echo \"a \\\"b\\\" c\"' EXIT; echo body"], 0, "body\na \"b\" c\n");
+    w.check(&["-c", "trap 'echo \"$(echo \"x y\")\"' EXIT; echo body"], 0, "body\nx y\n");
+
+    // --- declare -c: capitalise first character on assignment ---
+    w.check(&["-c", "declare -c v=\"abc def\"; echo \"[$v]\"; v=\"xyz more\"; echo \"[$v]\""], 0, "[Abc def]\n[Xyz more]\n");
+    w.check(&["-c", "declare -c v=abc; declare -p v"], 0, "declare -c v=\"Abc\"\n");
+    w.check(&["-c", "declare -c v=\"123abc\"; echo \"[$v]\""], 0, "[123abc]\n");
+    w.check(&["-c", "declare -c v=\"\"; echo \"[$v]\""], 0, "[]\n");
+    w.check(&["-c", "declare -c v=\"éabc\"; echo \"[$v]\""], 0, "[Éabc]\n");
+    // +c clears the attribute
+    w.check(&["-c", "declare -c v=abc; declare +c v; v=qrs; echo \"[$v]\""], 0, "[qrs]\n");
+    // two or more case flags in one call cancel out entirely
+    w.check(&["-c", "declare -c -u a=abc; declare -u -c b=abc; declare -c -l d=ABC; declare -l -c e=ABC; echo \"$a|$b|$d|$e\""], 0, "abc|abc|ABC|ABC\n");
+    // changing the attribute never re-converts the stored value
+    w.check(&["-c", "declare -c v=abc; declare -u v; echo \"[$v]\"; v=def; echo \"[$v]\""], 0, "[Abc]\n[DEF]\n");
+    // arrays: every element is capitalised
+    w.check(&["-c", "declare -c a=(\"x y\" z); echo \"[${a[0]}] [${a[1]}]\""], 0, "[X y] [Z]\n");
+    w.check(&["-c", "declare -A m; declare -c m[\"k k\"]=\"v v\"; echo \"[${m[\"k k\"]}]\""], 0, "[V v]\n");
+    // local -c inside a function
+    w.check(&["-c", "f() { local -c v=\"abc def\"; echo \"[$v]\"; }; f"], 0, "[Abc def]\n");
+
+    // --- attribute flags filter the variable listing ---
+    w.check(&["-c", "declare -u up=abc; declare -l lo=ABC; plain=x; declare -u"], 0, "declare -u up=\"ABC\"\n");
+    w.check(&["-c", "declare -c cap=abc; plain=x; declare -c"], 0, "declare -c cap=\"Abc\"\n");
+    w.check(&["-c", "declare -i nt=5; plain=x; declare -i | grep ' nt='"], 0, "declare -i nt=\"5\"\n");
+    w.check(&["-c", "declare -a arr=(x y); declare -A assoc=([k]=v); plain=x; declare -a | grep ' arr='"], 0, "declare -a arr=([0]=\"x\" [1]=\"y\")\n");
+    w.check(&["-c", "declare -a arr=(x y); declare -A assoc=([k]=v); plain=x; declare -A | grep ' assoc='"], 0, "declare -A assoc=([k]=\"v\" )\n");
+}
+
+/// 2026-12-23 follow-up: CRLF policy convergence (command substitution strips only the
+/// trailing newline, keeping internal CRLF), `declare` integer attribute on bash's
+/// special variables, and the warning for a here-document whose delimiter is missing.
+#[test]
+fn v110_crlf_and_minor_audit_regressions() {
+    let w = Work::new();
+
+    // --- command substitution: internal CRLF stays verbatim, trailing CRLF pair is stripped ---
+    w.check(&["-c", r#"x=$(printf 'a\r\nb\r\n'); printf '%s' "$x" | wc -c"#], 0, "4\n");
+    w.check(&["-c", r#"x=$(printf 'abc\r\n'); echo ${#x}; x=$(printf 'abc\r\n\r\n'); echo ${#x}"#], 0, "3\n3\n");
+    w.check(&["-c", r#"x=$(printf 'a\rb\r\n'); printf '%s' "$x" | wc -c"#], 0, "3\n");
+    w.check(&["-c", r#"x=$(printf 'abc\r'); echo ${#x}"#], 0, "4\n");
+
+    // --- here-document delimiter missing before EOF: warning on stderr, content still runs ---
+    let o = w.check(&["-c", "cat <<EOF\nbody"], 0, "body\n");
+    let err = String::from_utf8_lossy(&o.stderr);
+    assert!(err.contains("line 2: warning: here-document at line 1 delimited by end-of-file (wanted `EOF')"), "{err}");
+    // a properly delimited heredoc produces no warning
+    let o = w.check(&["-c", "cat <<EOF\nbody\nEOF\n"], 0, "body\n");
+    assert!(o.stderr.is_empty(), "{:?}", String::from_utf8_lossy(&o.stderr));
+    // quoted delimiter with a different name still reports the wanted delimiter
+    let o = w.check(&["-c", "cat <<'END'\n$literal\n"], 0, "$literal\n");
+    assert!(String::from_utf8_lossy(&o.stderr).contains("wanted `END'"));
+
+    // --- special variables carry bash's integer attribute ---
+    w.check(&["-c", "declare -i | grep -cE '^declare -i (BASHPID|HISTCMD|RANDOM|SRANDOM)$'"], 0, "4\n");
+    w.check(&["-c", "declare -p OPTIND"], 0, "declare -i OPTIND=\"1\"\n");
+    w.check(&["-c", "declare -p RANDOM | grep -qE '^declare -i RANDOM=\"[0-9]+\"$' && echo ok"], 0, "ok\n");
+    w.check(&["-c", "declare -p BASHPID | grep -qE '^declare -i BASHPID=\"[0-9]+\"$' && echo ok"], 0, "ok\n");
+    w.check(&["-c", "echo \"[$HISTCMD]\""], 0, "[0]\n");
+    // integer attribute means arithmetic assignment, like bash
+    w.check(&["-c", "OPTIND=1+2; echo \"$OPTIND\""], 0, "3\n");
+    // PWD-style env style commands still work with OPTIND numeric
+    w.check(&["-c", "set -- -a -b; getopts ab o; echo \"$o:$OPTIND\""], 0, "a:2\n");
+}
+
+/// `sed -i` keeps the file's dominant line ending (CRLF stays CRLF on Windows).
+#[cfg(windows)]
+#[test]
+fn windows_sed_inplace_preserves_dominant_eol() {
+    let w = Work::new();
+    w.write("crlf.txt", "foo\r\nbar\r\n");
+    w.check(&["-c", "sed -i 's/foo/FOO/' crlf.txt"], 0, "");
+    assert_eq!(fs::read(w.0.join("crlf.txt")).unwrap(), b"FOO\r\nbar\r\n");
+
+    // LF files stay LF
+    w.write("lf.txt", "foo\nbar\n");
+    w.check(&["-c", "sed -i 's/foo/FOO/' lf.txt"], 0, "");
+    assert_eq!(fs::read(w.0.join("lf.txt")).unwrap(), b"FOO\nbar\n");
+
+    // -b / --binary keeps CR as data; no double CR is introduced on write-back
+    w.write("bin.txt", "foo\r\nbar\r\n");
+    w.check(&["-c", "sed -b -i 's/bar/BAZ/' bin.txt"], 0, "");
+    assert_eq!(fs::read(w.0.join("bin.txt")).unwrap(), b"foo\r\nBAZ\r\n");
+}
+
+/// 2026-12-23 follow-up: bash-style parse diagnostics (unterminated constructs blame the
+/// line they opened on; `eval` / sourced-file prefixes) and the missing `$(` message.
+#[test]
+fn v110_parse_diagnostic_prefix_regressions() {
+    let w = Work::new();
+    // unterminated double quote: line the quote opened on
+    let o = w.check(&["-c", "echo ok\necho \"unclosed\nmore\nlines"], 2, "");
+    assert_eq!(
+        String::from_utf8_lossy(&o.stderr),
+        "flash-sh: line 2: unexpected EOF while looking for matching `\"'\n"
+    );
+    // unterminated ${: bash reports missing `}' at the opening line
+    let o = w.check(&["-c", "echo ok\necho ${x\nmore"], 2, "");
+    assert_eq!(
+        String::from_utf8_lossy(&o.stderr),
+        "flash-sh: line 2: unexpected EOF while looking for matching `}'\n"
+    );
+    // unclosed command substitution: reports the `)' at the EOF line
+    let o = w.check(&["-c", "echo ok\necho \"$(echo x\nmore"], 2, "");
+    assert!(String::from_utf8_lossy(&o.stderr).contains("unexpected EOF while looking for matching `)'"));
+    // eval prefix reads `name: eval: line N: message`
+    let o = w.check(&["-c", "eval \"if then\""], 2, "");
+    assert_eq!(
+        String::from_utf8_lossy(&o.stderr),
+        "flash-sh: eval: line 1: syntax error near unexpected token `then'\n"
+    );
+    // sourced file parse error: single prefix, sourced path, opening line
+    w.write("bad.sh", "echo \"unclosed\n");
+    let o = w.check(&["-c", ". ./bad.sh"], 2, "");
+    assert_eq!(
+        String::from_utf8_lossy(&o.stderr),
+        "./bad.sh: line 1: unexpected EOF while looking for matching `\"'\n"
+    );
+    // runtime error inside a sourced file names the sourced file
+    w.write("err.sh", "echo one\nnosuchcmd_xyz\necho two\n");
+    let o = w.check(&["-c", ". ./err.sh"], 0, "one\ntwo\n");
+    assert!(
+        String::from_utf8_lossy(&o.stderr).contains("./err.sh: line 2: nosuchcmd_xyz: command not found"),
+        "{:?}",
+        String::from_utf8_lossy(&o.stderr)
+    );
+}

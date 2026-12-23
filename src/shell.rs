@@ -449,6 +449,36 @@ pub struct Var {
     pub nref: bool,
 }
 
+/// Apply a `declare` case-conversion attribute (`-u` / `-l` / `-c`) to a value.
+/// `-c` capitalises only the first character (Unicode-aware, like the existing
+/// `-u` / `-l` convention); the rest of the value is left untouched.
+pub fn apply_case_attr(case: u8, val: String) -> String {
+    match case {
+        b'u' => val.to_uppercase(),
+        b'l' => val.to_lowercase(),
+        b'c' => {
+            let mut cs = val.chars();
+            match cs.next() {
+                Some(f) => f.to_uppercase().collect::<String>() + cs.as_str(),
+                None => val,
+            }
+        }
+        _ => val,
+    }
+}
+
+/// bash's error-message context prefix for a malformed trap action. RETURN is
+/// empty: bash silently ignores parse errors in RETURN trap actions.
+fn trap_err_ctx(name: &str) -> &'static str {
+    match name {
+        "EXIT" => "exit trap: ",
+        "ERR" => "error trap: ",
+        "DEBUG" => "debug trap: ",
+        "RETURN" => "",
+        _ => "trap: ",
+    }
+}
+
 impl Var {
     pub fn new(s: String) -> Var {
         Var { val: Value::Str(s), exported: false, readonly: false, integer: false, case: 0, unset: false, nref: false }
@@ -468,11 +498,7 @@ impl Var {
         flags
     }
     pub fn convert(&self, val: String) -> String {
-        match self.case {
-            b'u' => val.to_uppercase(),
-            b'l' => val.to_lowercase(),
-            _ => val,
-        }
+        apply_case_attr(self.case, val)
     }
     pub fn scalar(&self) -> Option<String> {
         if self.unset {
@@ -829,7 +855,7 @@ impl Shell {
         v.exported = true;
         sh.globals.insert("PWD".into(), v);
         sh.globals.insert("IFS".into(), Var::new(" \t\n".into()));
-        sh.globals.insert("OPTIND".into(), Var::new("1".into()));
+        sh.globals.insert("OPTIND".into(), Var { integer: true, ..Var::new("1".into()) });
         sh.globals.insert("BASH_VERSION".into(), Var::new("5.2.0(1)-flash".into()));
         let mut vi = BTreeMap::new();
         for (i, s) in ["5", "2", "0", "1", "release", if path::IS_WIN { "x86_64-pc-msys" } else { "x86_64-pc-linux-gnu" }].iter().enumerate() {
@@ -846,10 +872,15 @@ impl Shell {
         let mut sv = Var::new(shlvl.to_string());
         sv.exported = true;
         sh.globals.insert("SHLVL".into(), sv);
-        sh.globals.insert("PPID".into(), Var { readonly: true, ..Var::new(parent_pid().to_string()) });
+        sh.globals.insert("PPID".into(), Var { readonly: true, integer: true, ..Var::new(parent_pid().to_string()) });
         let (uid, euid) = current_uids();
-        sh.globals.insert("UID".into(), Var { readonly: true, ..Var::new(uid.to_string()) });
-        sh.globals.insert("EUID".into(), Var { readonly: true, ..Var::new(euid.to_string()) });
+        sh.globals.insert("UID".into(), Var { readonly: true, integer: true, ..Var::new(uid.to_string()) });
+        sh.globals.insert("EUID".into(), Var { readonly: true, integer: true, ..Var::new(euid.to_string()) });
+        // bash marks these dynamic specials integer as well. Placeholders carry the attribute
+        // for `declare -i` listings / `declare -p`; reads still go through get_special_str.
+        for n in ["BASHPID", "HISTCMD", "RANDOM", "SRANDOM"] {
+            sh.globals.insert(n.into(), Var { integer: true, unset: true, ..Var::new(String::new()) });
+        }
         sh
     }
 
@@ -974,6 +1005,7 @@ impl Shell {
             }
             "LINENO" => Some(Some(self.trap_line.unwrap_or(self.line).to_string())),
             "BASHPID" => Some(Some(self.bashpid.to_string())),
+            "HISTCMD" => Some(Some("0".into())),
             "BASH_SUBSHELL" => Some(Some(self.subshell.to_string())),
             "BASH_COMMAND" => Some(Some(self.rare.as_deref().map_or_else(String::new, |r| r.bash_command.clone()))),
             "SHELLOPTS" => Some(Some(builtins::shellopts_string(self))),
@@ -1031,7 +1063,7 @@ impl Shell {
         if may_be_special_read(name) {
             match name {
                 "RANDOM" | "SRANDOM" | "EPOCHSECONDS" | "EPOCHREALTIME" | "SECONDS" | "LINENO"
-                | "BASHPID" | "BASH_SUBSHELL" | "BASH_COMMAND" | "SHELLOPTS" | "BASHOPTS" | "DIRSTACK" | "_" => return true,
+                | "BASHPID" | "HISTCMD" | "BASH_SUBSHELL" | "BASH_COMMAND" | "SHELLOPTS" | "BASHOPTS" | "DIRSTACK" | "_" => return true,
                 "BASH_EXECUTION_STRING" => return self.rare.as_deref().is_some_and(|r| r.exec_string.is_some()),
                 "FUNCNAME" => return self.func_depth > 0,
                 "BASH_SOURCE" | "BASH_LINENO" => return !self.call_frames.is_empty(),
@@ -1497,10 +1529,19 @@ impl Shell {
         ok
     }
 
+    /// Name used as the error prefix: the source of the innermost call frame (the sourced
+    /// file, or the file a running function was defined in), falling back to `$0`.
+    #[cold]
+    #[inline(never)]
+    pub fn err_script_name(&self) -> String {
+        let cur = self.current_source();
+        if cur.is_empty() { "flash-sh".to_string() } else { cur }
+    }
+
     #[cold]
     #[inline(never)]
     pub fn errmsg(&self, io: &Io, msg: &str) {
-        let name = if self.arg0.is_empty() { "flash-sh" } else { &self.arg0 };
+        let name = self.err_script_name();
         if self.line > 0 {
             io.errf(format_args!("{}: line {}: {}\n", name, self.line, msg));
         } else {
@@ -1725,7 +1766,14 @@ impl Shell {
 
     /// Run a script source string, optionally with script-file top-level recovery semantics.
     pub fn run_source_mode(&mut self, src: &str, io: &Io, file_top: bool) -> R<i32> {
-        match crate::parser::parse_script(src) {
+        let (parsed, warnings) = crate::parser::parse_script_collect(src);
+        for (line, msg) in warnings {
+            let saved = self.line;
+            self.line = line;
+            self.errmsg(io, &msg);
+            self.line = saved;
+        }
+        match parsed {
             Ok(_) if self.opts.noexec => Ok(0),
             Ok(p) => self.run_program_top(&p, io, file_top),
             Err(e) => {
@@ -3834,11 +3882,7 @@ impl Shell {
                         } else {
                             val
                         };
-                        let val = match case {
-                            b'u' => val.to_uppercase(),
-                            b'l' => val.to_lowercase(),
-                            _ => val,
-                        };
+                        let val = apply_case_attr(case, val);
                         if let Some(Var { val: Value::Assoc(map), .. }) = self.binding_mut(&a.name, global) {
                             map.insert(key, val);
                         }
@@ -3884,11 +3928,7 @@ impl Shell {
                         if let Value::Arr(map) = &mut var.val {
                             let mut next = map.keys().last().map_or(0, |k| k + 1);
                             for (_, _, v) in vals {
-                                let v = match case {
-                                    b'u' => v.to_uppercase(),
-                                    b'l' => v.to_lowercase(),
-                                    _ => v,
-                                };
+                                let v = apply_case_attr(case, v);
                                 map.insert(next, v);
                                 next += 1;
                             }
@@ -3937,11 +3977,7 @@ impl Shell {
                     } else {
                         v
                     };
-                    let v = match case {
-                        b'u' => v.to_uppercase(),
-                        b'l' => v.to_lowercase(),
-                        _ => v,
-                    };
+                    let v = apply_case_attr(case, v);
                     m.insert(idx, v);
                     next = idx + 1;
                 }
@@ -3988,6 +4024,33 @@ impl Shell {
         }
     }
 
+    /// Parse and run a trap action. Unlike `run_source`, a syntax error in the
+    /// action is reported with bash's trap context prefix but does NOT abort the
+    /// script or change the exit status: bash treats a malformed trap action as a
+    /// failed trap command, not a fatal parse error. Only an explicit `exit N`
+    /// inside the action propagates as `Flow::Exit`. RETURN actions are silent on
+    /// parse errors, matching bash.
+    fn run_trap_source(&mut self, cmd: &str, io: &Io, ctx: &str) -> R<i32> {
+        let (parsed, warnings) = crate::parser::parse_script_collect(cmd);
+        for (line, msg) in warnings {
+            let saved = self.line;
+            self.line = line;
+            self.errmsg(io, &msg);
+            self.line = saved;
+        }
+        match parsed {
+            Ok(_) if self.opts.noexec => Ok(0),
+            Ok(p) => self.run_program_top(&p, io, false),
+            Err(e) => {
+                if !ctx.is_empty() {
+                    let name = self.err_script_name();
+                    io.errf(format_args!("{}: {}line {}: {}\n", name, ctx, e.line, e.msg));
+                }
+                Ok(self.status)
+            }
+        }
+    }
+
     /// Run the EXIT trap (once). Returns the exit status if the trap itself ran `exit N`.
     pub fn run_exit_trap(&mut self, io: &Io) -> Option<i32> {
         if self.exit_trap_done {
@@ -3999,7 +4062,7 @@ impl Shell {
                 return None;
             }
             let st = self.status;
-            let r = self.run_source(&t, io);
+            let r = self.run_trap_source(&t, io, "exit trap: ");
             self.status = st;
             self.traps.remove("EXIT");
             if let Err(Flow::Exit(n)) = r {
@@ -4052,7 +4115,7 @@ impl Shell {
         let line = self.line;
         let saved_ps = self.globals.get("PIPESTATUS").cloned();
         self.trap_line = Some(line);
-        let r = self.run_source(&cmd, io);
+        let r = self.run_trap_source(&cmd, io, trap_err_ctx(name));
         self.trap_line = None;
         self.in_trap = false;
         self.status = st;
@@ -4071,7 +4134,7 @@ impl Shell {
         let pend: Vec<String> = SIG_TRAP_PENDING.with(|p| std::mem::take(&mut *p.borrow_mut()));
         for cmd in pend {
             let st = self.status;
-            let r = self.run_source(&cmd, io);
+            let r = self.run_trap_source(&cmd, io, "trap: ");
             self.status = st;
             if let Err(Flow::Exit(n)) = r {
                 return Err(Flow::Exit(n));
@@ -4566,7 +4629,7 @@ fn may_be_special_read(name: &str) -> bool {
     if b.len() == 1 {
         b[0] == b'_'
     } else {
-        b.len() >= 6 && matches!(b[0], b'B' | b'D' | b'E' | b'F' | b'L' | b'R' | b'S')
+        b.len() >= 6 && matches!(b[0], b'B' | b'D' | b'E' | b'F' | b'H' | b'L' | b'R' | b'S')
     }
 }
 
@@ -4575,7 +4638,7 @@ fn is_special_arith_var(name: &str) -> bool {
     matches!(
         name,
         "RANDOM" | "SRANDOM" | "EPOCHSECONDS" | "EPOCHREALTIME" | "_" | "SECONDS" | "LINENO"
-        | "BASHPID" | "BASH_SUBSHELL" | "FUNCNAME" | "BASH_SOURCE" | "BASH_LINENO"
+        | "BASHPID" | "HISTCMD" | "BASH_SUBSHELL" | "FUNCNAME" | "BASH_SOURCE" | "BASH_LINENO"
         | "SHELLOPTS" | "BASHOPTS" | "DIRSTACK" | "BASH_EXECUTION_STRING"
     )
 }

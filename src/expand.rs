@@ -516,20 +516,13 @@ impl Shell {
             self.errmsg(io, "warning: command substitution: ignored null byte in input");
             buf.retain(|&b| b != 0);
         }
-        if path::IS_WIN && memchr::memchr(b'\r', &buf).is_some() {
-            let mut w = 0usize;
-            let len = buf.len();
-            for r in 0..len {
-                if buf[r] == b'\r' && r + 1 < len && buf[r + 1] == b'\n' {
-                    continue;
-                }
-                buf[w] = buf[r];
-                w += 1;
-            }
-            buf.truncate(w);
-        }
+        // Strip trailing newlines the way bash does (and Git Bash on Windows: a trailing
+        // CRLF pair loses both bytes). Internal CRLF sequences are kept verbatim so
+        // capture -> re-emit stays byte-exact; normalising them here silently rewrites
+        // CRLF payloads (and binary data such as PNG signatures).
         while buf.last() == Some(&b'\n') {
             buf.pop();
+            if path::IS_WIN && buf.last() == Some(&b'\r') { buf.pop(); }
         }
         // Keep non-UTF-8 (e.g. GBK output from native Windows programs or binary bytes) intact:
         // encode_raw_bytes round-trips invalid bytes through sentinels instead of U+FFFD loss.

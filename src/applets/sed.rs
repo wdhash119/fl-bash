@@ -2912,6 +2912,22 @@ pub fn run(args: Vec<String>, io: &Io, cwd: PathBuf) -> i32 {
 }
 
 #[inline(never)]
+/// Re-add the CR of every LF line terminator that lost it while the text-mode read
+/// stripped it. `sed -i` on a CRLF file writes CRLF back (lines that already end in
+/// `\r\n` are left alone).
+fn restore_crlf(buf: &mut Vec<u8>) {
+    let mut out = Vec::with_capacity(buf.len() + buf.len() / 8 + 8);
+    let mut prev = 0u8;
+    for &b in buf.iter() {
+        if b == b'\n' && prev != b'\r' {
+            out.push(b'\r');
+        }
+        out.push(b);
+        prev = b;
+    }
+    *buf = out;
+}
+
 pub fn run_with_locale(args: Vec<String>, io: &Io, cwd: PathBuf, c_locale: bool) -> i32 {
     let mut quiet = false;
     let mut ere = false;
@@ -3085,6 +3101,13 @@ pub fn run_with_locale(args: Vec<String>, io: &Io, cwd: PathBuf, c_locale: bool)
         for fname in &files {
             let p = path::resolve(&cwd, fname);
             let orig_perms = std::fs::symlink_metadata(&p).ok().map(|m| m.permissions());
+            // On Windows the text-mode read strips CR from CRLF lines, so rewriting a file
+            // in place would silently turn it into LF. Keep the file's dominant line ending
+            // (same policy as the patch applet): detect it now and restore it on write-back.
+            let orig_crlf = cfg!(windows)
+                && !binary
+                && sep == b'\n'
+                && std::fs::read(&p).ok().is_some_and(|d| crate::applets::patch::detect_eol(&d) == b"\r\n");
             let mut out_buf: Vec<u8> = Vec::new();
             reset_cmds(&mut cmds);
             let mut unterminated = false;
@@ -3094,6 +3117,9 @@ pub fn run_with_locale(args: Vec<String>, io: &Io, cwd: PathBuf, c_locale: bool)
             };
             match r {
                 Ok(_) => {
+                    if orig_crlf {
+                        restore_crlf(&mut out_buf);
+                    }
                     if !suf.is_empty() {
                         let bak = PathBuf::from(format!("{}{}", p.to_string_lossy(), suf));
                         if let Err(e) = std::fs::copy(&p, &bak) {

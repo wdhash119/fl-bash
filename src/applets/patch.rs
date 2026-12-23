@@ -298,7 +298,7 @@ fn strip_eol(l: &[u8]) -> &[u8] {
 }
 
 /// Detect the dominant line ending in `data`.
-fn detect_eol(data: &[u8]) -> &'static [u8] {
+pub(crate) fn detect_eol(data: &[u8]) -> &'static [u8] {
     let mut crlf = 0usize;
     let mut lf = 0usize;
     let mut i = 0;

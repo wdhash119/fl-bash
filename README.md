@@ -32,7 +32,7 @@
 
 - **`/tmp` 映射与路径改写**：Windows 上 shell 内部的 `/tmp` 对应 `%TEMP%`；传给原生 Windows 程序的 `/tmp/...`、`--opt=/tmp/...` 参数默认会被改写成该本地目录。需要把远端 POSIX 路径（如 ssh/scp/远程脚本参数）按字面传递时，设置 `MSYS_NO_PATHCONV=1` 或在命令前加 `MSYS_NO_PATHCONV=1`，也可用 `//tmp/...` 保持字面 `/tmp/...`。
 - **直接输出字节透明**：外部原生 Windows 程序写往管道/文件的字节原样透传（与 POSIX shell / Git Bash 一致，二进制安全）；如果原生程序默认按系统 ANSI 代码页（中文 Windows 为 GBK）写文字导致在 UTF-8 终端或调用方里显示乱码，请让程序输出 UTF-8：Python 用 `python -X utf8` 或 `PYTHONIOENCODING=utf-8`（或导出 `PYTHONUTF8=1`），其他程序使用各自的 UTF-8/代码页选项。
-- **命令替换与变量捕获**：`$(...)` / 反引号保留非 UTF-8 原始字节（GBK、二进制均不会被替换为 U+FFFD），与直接输出和后续管道保持逐字节一致。
+- **命令替换与变量捕获**：`$(...)` / 反引号保留非 UTF-8 原始字节（GBK、二进制均不会被替换为 U+FFFD），与直接输出和后续管道保持逐字节一致。Windows 上仅在收尾处剥除尾部换行：末尾的 CRLF 对与 `\n` 一样被去掉，内部的 CRLF 原样保留（与 Git Bash 一致）；`mapfile -t`、`sed`、`awk`、`grep`、`cut` 等文本 applet 仍按 Windows 文本模式把行尾 CRLF 当作 LF 处理（`sed -b` / `grep -U` 可保留原始 CR；`sed -i` 写回时沿用原文件的主导行尾）。
 - **`ls` 引号风格**：支持 `-b` / `--quoting-style=escape`（空格与控制字符转义，可打印 UTF-8 保持原样）和 `-Q` / `--quoting-style=c`，两者同时出现时以最后出现的为准。
 
 ## Windows x64 实测性能
