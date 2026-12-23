@@ -645,7 +645,7 @@ impl Parser {
                     }
                     self.pos += 1;
                 } else {
-                    match self.parse_arith_until_close()? {
+                    match self.parse_arith_until_close(None)? {
                         Some(w) => exprs.push(w),
                         None => return Err(self.unexpected()),
                     }
@@ -761,7 +761,7 @@ impl Parser {
         let save = self.pos;
         let line = self.line();
         self.pos += 2;
-        match self.parse_arith_until_close()? {
+        match self.parse_arith_until_close(None)? {
             Some(word) => Ok(Some(Compound::Arith(word, line))),
             None => {
                 self.pos = save;
@@ -1399,7 +1399,7 @@ impl Parser {
                 let qline = self.line();
                 let save = self.pos;
                 self.pos += 3;
-                let inner = match self.parse_arith_until_close() {
+                let inner = match self.parse_arith_until_close(Some(save)) {
                     Ok(v) => v,
                     Err(mut e) => {
                         if e.msg.starts_with("unexpected EOF") { e.line = qline; }
@@ -1458,7 +1458,9 @@ impl Parser {
     }
 
     /// After `$((`: read until the matching `))`. Returns None if this is really `$( (...) )`.
-    fn parse_arith_until_close(&mut self) -> PResult<Option<Word>> {
+    /// `dollar_pos` is the `$` of a `$((` form (only that form has bash's expansion-time
+    /// comment scan that can swallow the closing parens); pass None for `((...))` forms.
+    fn parse_arith_until_close(&mut self, dollar_pos: Option<usize>) -> PResult<Option<Word>> {
         let mut parts = vec![];
         let mut depth = 0i32;
         loop {
@@ -1468,6 +1470,24 @@ impl Parser {
             };
             if c == ')' && depth == 0 {
                 if self.peek_at(1) == Some(')') {
+                    let close_end = self.pos + 2;
+                    if let Some(dp) = dollar_pos {
+                        // bash expands `$(( text ))` by scanning the raw text for the
+                        // closing `)` with comment rules: a `#` starting a word comments
+                        // to end of line. When the closing `))` sits on the same line after
+                        // such a `#` (no newline follows it), the comment swallows the
+                        // close and bash reports `bad substitution: no closing ')' in ...`.
+                        if let Some(raw) = self.arith_comment_swallow(dp, close_end) {
+                            self.pos = close_end;
+                            return Ok(Some(Word {
+                                parts: vec![WordPart::Param(Box::new(ParamExp {
+                                    name: String::new(),
+                                    sub: Subscript::None,
+                                    op: ParamOp::BadSubst(format!("no closing `)' in {}", raw)),
+                                }))],
+                            }));
+                        }
+                    }
                     self.pos += 2;
                     return Ok(Some(Word { parts }));
                 }
@@ -1488,6 +1508,33 @@ impl Parser {
             let mut sub = self.parse_parts(Mode::Arith, &|p: &Parser| matches!(p.peek(), Some('(') | Some(')')))?;
             parts.append(&mut sub);
         }
+    }
+
+    /// bash's `$(( ... ))` comment scan: a `#` at the start of a word (first content char,
+    /// after whitespace or `(`) comments to the end of the line. When no newline follows
+    /// it before the closing `))`, the close is swallowed and the expansion reports
+    /// `bad substitution: no closing ')' in $(( ... ))`. Returns the raw `$(( ... ))` text.
+    fn arith_comment_swallow(&self, dollar_pos: usize, close_end: usize) -> Option<String> {
+        let begin = dollar_pos + 3;
+        let content_end = close_end.saturating_sub(2);
+        if begin > content_end {
+            return None;
+        }
+        let content = &self.s[begin..content_end];
+        let mut prev: Option<char> = None;
+        for (i, &ch) in content.iter().enumerate() {
+            if ch == '#' {
+                let starts_word = match prev {
+                    None => true,
+                    Some(p) => p.is_whitespace() || p == '(',
+                };
+                if starts_word && !content[i + 1..].contains(&'\n') {
+                    return Some(self.s[dollar_pos..close_end].iter().collect());
+                }
+            }
+            prev = Some(ch);
+        }
+        None
     }
 
     fn parse_cmdsub_body(&mut self) -> PResult<Program> {
@@ -1725,7 +1772,10 @@ impl Parser {
                 self.pos += 2;
                 sub = Subscript::Star;
             } else {
-                let ps = self.parse_parts(Mode::Param, &|p: &Parser| p.peek() == Some(']'))?;
+                // bash reads the subscript as an arithmetic context: backslash and single
+                // quotes stay literal there (only double-quoted parts are stripped), so
+                // parse with the same rules as $((...)) expressions
+                let ps = self.parse_parts(Mode::Arith, &|p: &Parser| p.peek() == Some(']'))?;
                 if self.peek() != Some(']') {
                     return self.defer_bad_subst(open_pos);
                 }

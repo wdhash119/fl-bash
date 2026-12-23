@@ -310,6 +310,40 @@ impl Shell {
         self.expand_fast(w, true, io)
     }
 
+    /// Expand an associative-array subscript as bash does: unquoted literal text goes
+    /// through backslash quote removal (`m[k\+x]` looks up `k+x`), while the subscript
+    /// was parsed in arithmetic mode (where backslashes stay literal so indexed arrays
+    /// can evaluate them, e.g. `${a[1 \+ 0]}` is an arithmetic error). Double-quoted
+    /// parts keep their text as parsed.
+    fn expand_assoc_key(&mut self, w: &Word, io: &Io) -> R<String> {
+        if !w.parts.iter().any(|p| matches!(p, WordPart::Lit(t) if t.contains('\\'))) {
+            return self.expand_nosplit(w, io);
+        }
+        let mut parts = Vec::with_capacity(w.parts.len());
+        for p in &w.parts {
+            if let WordPart::Lit(t) = p {
+                if t.contains('\\') {
+                    let mut out = String::with_capacity(t.len());
+                    let mut it = t.chars();
+                    while let Some(c) = it.next() {
+                        if c == '\\' {
+                            if let Some(n) = it.next() {
+                                out.push(n);
+                            }
+                        } else {
+                            out.push(c);
+                        }
+                    }
+                    parts.push(WordPart::Lit(out));
+                    continue;
+                }
+            }
+            parts.push(p.clone());
+        }
+        let w2 = Word { parts };
+        self.expand_nosplit(&w2, io)
+    }
+
     fn expand_fast(&mut self, w: &Word, heredoc: bool, io: &Io) -> R<String> {
         if let [WordPart::Lit(t)] | [WordPart::SQ(t)] = w.parts.as_slice() {
             return Ok(t.clone());
@@ -583,7 +617,7 @@ impl Shell {
         }
         if let Subscript::Index(w) = &pe.sub {
             let value = if matches!(self.lookup(name).map(|v| &v.val), Some(Value::Assoc(_))) {
-                let k = self.expand_nosplit(w, io)?;
+                let k = self.expand_assoc_key(w, io)?;
                 if k.is_empty() {
                     self.errf(io, format_args!("{}: bad array subscript", name));
                     return Ok(PVal::Unset);
@@ -624,7 +658,14 @@ impl Shell {
         // special forms first
         match &pe.op {
             ParamOp::BadSubst(raw) => {
-                self.errf(io, format_args!("{}: bad substitution", raw));
+                // a `$(( ... ))` whose closing was swallowed by a `#` comment carries bash's
+                // wording `bad substitution: no closing ')' in $(( ... ))`; other malformed
+                // expansions keep the `${...}: bad substitution` shape
+                if raw.starts_with("no closing ") {
+                    self.errf(io, format_args!("bad substitution: {}", raw));
+                } else {
+                    self.errf(io, format_args!("{}: bad substitution", raw));
+                }
                 return Err(Flow::CmdAbort(1));
             }
             ParamOp::Length => {
@@ -1161,7 +1202,7 @@ impl Shell {
                 let assoc = matches!(self.lookup(&target_pe.name).map(|v| &v.val), Some(Value::Assoc(_)));
                 self.arith_ro += 1;
                 let r = if assoc {
-                    self.expand_nosplit(w, io).map(|k| Word { parts: vec![WordPart::SQ(k)] })
+                    self.expand_assoc_key(w, io).map(|k| Word { parts: vec![WordPart::SQ(k)] })
                 } else {
                     self.arith_word(w, io).map(|i| Word { parts: vec![WordPart::Lit(i.to_string())] })
                 };

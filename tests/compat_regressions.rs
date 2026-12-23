@@ -2099,3 +2099,73 @@ fn v110_trap_line_and_arith_position_regressions() {
     let o = w.check(&["-c", "echo $(( \\ 1 ))"], 1, "");
     assert!(String::from_utf8_lossy(&o.stderr).contains("operand expected (error token is \"\\ 1 \")"));
 }
+
+/// 2026-12-23 round 4: `${a[...]}` subscripts are arithmetic contexts (bash rules):
+/// unquoted backslash and single quotes stay literal for indexed arrays, while
+/// associative-array keys still unescape unquoted backslashes (word quote removal).
+#[test]
+fn v110_subscript_arith_context_regressions() {
+    let w = Work::new();
+    // indexed subscript: backslash is not an escape; it reaches the arithmetic evaluator
+    let o = w.check(&["-c", "a=(10 20); echo \"${a[1 \\+ 0]}\""], 1, "");
+    assert_eq!(
+        String::from_utf8_lossy(&o.stderr),
+        "flash-sh: line 1: 1 \\+ 0: syntax error: invalid arithmetic operator (error token is \"\\+ 0\")\n"
+    );
+    // single quotes are literal in the arithmetic context
+    let o = w.check(&["-c", "a=(10 20); echo \"${a['0']}\""], 1, "");
+    assert!(String::from_utf8_lossy(&o.stderr).contains("syntax error: operand expected (error token is \"'0'\")"));
+    // double-quoted subscripts and expansions still work
+    w.check(&["-c", "a=(10 20); echo \"${a[\"0\"]}\""], 0, "10\n");
+    w.check(&["-c", "a=(10 20); i=1; echo \"${a[$i]}\""], 0, "20\n");
+    // assoc array: unquoted backslash escapes the next char; quoted keeps it literal
+    w.check(&["-c", "declare -A m; m[k\\+x]=v; echo \"${!m[@]}|${m[k\\+x]}\""], 0, "k+x|v\n");
+    w.check(
+        &["-c", "declare -A m; m[\"k\\+x\"]=v; echo \"${!m[@]}|${m[\"k\\+x\"]}|${m[k\\+x]}\""],
+        0,
+        "k\\+x|v|\n",
+    );
+}
+
+/// 2026-12-23 round 4: a `#` that starts a word in `$(( ... ))` comments to end of line
+/// during bash's expansion-time scan for the closing `)`. When the close sits on the same
+/// line it is swallowed: `bad substitution: no closing ')' in $(( ... ))`, status 1.
+#[test]
+fn v110_arith_hash_comment_regressions() {
+    let w = Work::new();
+    let o = w.check(&["-c", "echo $(( 1 # c ))"], 1, "");
+    assert_eq!(
+        String::from_utf8_lossy(&o.stderr),
+        "flash-sh: line 1: bad substitution: no closing `)' in $(( 1 # c ))\n"
+    );
+    let o = w.check(&["-c", "x=$(( 1 # c ))"], 1, "");
+    assert_eq!(
+        String::from_utf8_lossy(&o.stderr),
+        "flash-sh: line 1: bad substitution: no closing `)' in $(( 1 # c ))\n"
+    );
+    // the message text stops at the closing `))`, not at the end of the line
+    let o = w.check(&["-c", "echo $(( 1 # c )) foo bar"], 1, "");
+    assert_eq!(
+        String::from_utf8_lossy(&o.stderr),
+        "flash-sh: line 1: bad substitution: no closing `)' in $(( 1 # c ))\n"
+    );
+    // a leading comment and a comment after `,` behave the same
+    let o = w.check(&["-c", "echo $(( # c ))"], 1, "");
+    assert!(String::from_utf8_lossy(&o.stderr).contains("bad substitution: no closing `)' in $(( # c ))"));
+    let o = w.check(&["-c", "echo $(( 1, 2 # c ))"], 1, "");
+    assert!(String::from_utf8_lossy(&o.stderr).contains("bad substitution: no closing `)' in $(( 1, 2 # c ))"));
+    // base numbers are not comments, and `#` after an operator is not a comment start
+    w.check(&["-c", "echo $(( 16#ff ))"], 0, "255\n");
+    let o = w.check(&["-c", "echo $(( 1+# c ))"], 1, "");
+    assert!(String::from_utf8_lossy(&o.stderr).contains("operand expected (error token is \"# c \")"));
+    // a newline ends the comment, so the close is found and the arithmetic evaluator
+    // reports the `#` text (same as bash)
+    let o = w.check(&["-c", "echo $(( 1 + 2 # comment\n))"], 1, "");
+    assert!(String::from_utf8_lossy(&o.stderr).contains("invalid arithmetic operator (error token is \"# comment\n\")"));
+    // arithmetic command `(( ))` keeps its arithmetic error (no comment scan)
+    let o = w.check(&["-c", "(( 1 # c ))"], 1, "");
+    assert!(String::from_utf8_lossy(&o.stderr).contains("((: 1 # c : syntax error: invalid arithmetic operator (error token is \"# c \")"));
+    // normal arithmetic is untouched
+    w.check(&["-c", "echo $(( 1 + 2 * 3 ))"], 0, "7\n");
+    w.check(&["-c", "for ((i=0; i<3; i++)); do echo -n $i; done; echo"], 0, "012\n");
+}
