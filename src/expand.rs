@@ -91,7 +91,7 @@ fn may_glob(t: &str) -> bool {
 fn fast_ok(sh: &Shell, parts: &[WordPart], dq: bool) -> bool {
     parts.iter().all(|p| match p {
         WordPart::Lit(t) => dq || !may_glob(t),
-        WordPart::SQ(_) => true,
+        WordPart::SQ(_) | WordPart::ExtQuote(..) => true,
         WordPart::DQ(inner) => fast_ok(sh, inner, true),
         WordPart::CmdSub(_) | WordPart::Arith(_) => dq,
         WordPart::Param(pe) => {
@@ -138,26 +138,33 @@ impl Shell {
     /// Expand words into argv (with splitting and globbing).
     pub fn expand_words(&mut self, ws: &[Word], io: &Io) -> R<Vec<String>> {
         let mut out = Vec::with_capacity(ws.len());
+        self.expand_words_into(ws, io, &mut out)?;
+        Ok(out)
+    }
+
+    /// Expand words, appending fields directly into `out` (allows caller to reuse a pooled Vec).
+    pub fn expand_words_into(&mut self, ws: &[Word], io: &Io, out: &mut Vec<String>) -> R<()> {
         for w in ws {
             // most words have no `{`: expand them in place instead of cloning the AST
             if self.opts.nobraceexpand || !w.parts.iter().any(|p| matches!(p, WordPart::Lit(t) if t.contains('{'))) {
-                self.expand_word_into(w, io, &mut out)?;
+                self.expand_word_into(w, io, out)?;
                 continue;
             }
+            // Fast zero-AST path for a single plain literal brace expression (e.g. `{1..20000}`, `x{a,b}y`)
+            // containing no nested braces, no `$`, and no glob metacharacters.
+            if let [WordPart::Lit(t)] = w.parts.as_slice() {
+                if try_expand_plain_brace(t, out) {
+                    continue;
+                }
+            }
             for bw in brace_expand(w) {
-                self.expand_word_into(&bw, io, &mut out)?;
+                self.expand_word_into(&bw, io, out)?;
             }
         }
-        Ok(out)
+        Ok(())
     }
 
-    pub fn expand_word(&mut self, w: &Word, io: &Io) -> R<Vec<String>> {
-        let mut out = Vec::new();
-        self.expand_word_into(w, io, &mut out)?;
-        Ok(out)
-    }
-
-    /// expand_word, appending the fields to `out` (no Vec per word).
+    /// Expand one word (after brace expansion), appending the fields to `out` (no Vec per word).
     fn expand_word_into(&mut self, w: &Word, io: &Io, out: &mut Vec<String>) -> R<()> {
         // perf: plain text (`-lt`, `100000`, `'quoted'`) is the field itself
         match w.parts.as_slice() {
@@ -216,7 +223,7 @@ impl Shell {
             let mut acc = Acc::fast();
             self.expand_parts(&w.parts, false, &mut acc, io)?;
             let s = acc.fast.take().unwrap_or_default();
-            let quoted = w.parts.iter().any(|p| matches!(p, WordPart::SQ(_) | WordPart::DQ(_)));
+            let quoted = w.parts.iter().any(|p| matches!(p, WordPart::SQ(_) | WordPart::DQ(_) | WordPart::ExtQuote(..)));
             if !s.is_empty() || quoted {
                 out.push(s);
             }
@@ -256,13 +263,13 @@ impl Shell {
                         out.extend(matches);
                         continue;
                     }
-                    if self.opts.nullglob {
-                        continue;
-                    }
                     if self.opts.failglob {
                         let pat: String = field.iter().map(|x| x.c).collect();
                         self.errf(io, format_args!("no match: {}", pat));
                         return Err(Flow::CmdAbort(1));
+                    }
+                    if self.opts.nullglob {
+                        continue;
                     }
                 }
                 out.push(field.iter().map(|x| x.c).collect());
@@ -377,6 +384,12 @@ impl Shell {
 
     /// RHS of =~ : quoted parts are matched literally.
     pub fn expand_regex(&mut self, w: &Word, io: &Io) -> R<String> {
+        // Fast path for unquoted simple variable `$r` / `${r}`: all expanded chars are unquoted.
+        if let [WordPart::Param(pe)] = w.parts.as_slice() {
+            if matches!(pe.sub, Subscript::None) && matches!(pe.op, ParamOp::Plain) {
+                return self.expand_nosplit(w, io);
+            }
+        }
         let mut s = String::new();
         for (c, q) in self.expand_tagged(w, false, io)? {
             if q {
@@ -404,6 +417,11 @@ impl Shell {
                     acc.cur_q = true;
                     acc.push_str(t, true, false);
                 }
+                WordPart::ExtQuote(raw, decoded) => {
+                    acc.cur_q = true;
+                    let text = if self.opts.extquote() { decoded } else { raw };
+                    acc.push_str(text, true, false);
+                }
                 WordPart::DQ(inner) => {
                     let only_at = matches!(inner.as_slice(), [WordPart::Param(pe)] if self.is_at_list(pe));
                     if !only_at {
@@ -415,7 +433,7 @@ impl Shell {
                     let home = if user.is_empty() {
                         self.get_str("HOME").unwrap_or_else(|| "~".into())
                     } else if user == "+" {
-                        self.get_str("PWD").unwrap_or_default()
+                        self.get_str("PWD").unwrap_or_else(|| "~+".into())
                     } else if user == "-" {
                         self.get_str("OLDPWD").unwrap_or_else(|| "~-".into())
                     } else {
@@ -444,22 +462,52 @@ impl Shell {
     /// `<(cmd)`: run cmd to completion into a temp file and return its path (no /dev/fd on Windows).
     /// `>(cmd)`: return a temp file path; cmd is run on it with the file as stdin when the shell exits the command.
     fn process_subst(&mut self, prog: &std::sync::Arc<Program>, input: bool, io: &Io) -> R<String> {
-        let dir = std::env::temp_dir();
+        let mut dirs: Vec<std::path::PathBuf> = Vec::with_capacity(5);
+        for key in ["TMPDIR", "TEMP", "TMP"] {
+            if let Some(v) = self.get_str(key).filter(|s| !s.is_empty()) {
+                let p = path::resolve(&self.cwd, &v);
+                if !dirs.contains(&p) {
+                    dirs.push(p);
+                }
+            }
+        }
+        let sys_tmp = std::env::temp_dir();
+        if !dirs.contains(&sys_tmp) {
+            dirs.push(sys_tmp);
+        }
+        if let Some(v) = self.get_str("HOME").filter(|s| !s.is_empty()) {
+            let p = path::resolve(&self.cwd, &v);
+            if !dirs.contains(&p) {
+                dirs.push(p);
+            }
+        }
+        if !dirs.contains(&self.cwd) {
+            dirs.push(self.cwd.clone());
+        }
         let n = PROCSUB_SEQ.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         let mut created = None;
-        for _ in 0..128 {
-            let tok = crate::shell::random_alnum(12);
-            let file = dir.join(format!("flash-sh-{}-{}-{}.ps", std::process::id(), n, tok));
-            match crate::shell::open_private_temp_file(&file) {
-                Ok(f) => {
-                    created = Some((file, f));
-                    break;
+        let mut last_err: Option<std::io::Error> = None;
+        'outer: for dir in &dirs {
+            for _ in 0..128 {
+                let tok = crate::shell::random_alnum(12);
+                let file = dir.join(format!("flash-sh-{}-{}-{}.ps", std::process::id(), n, tok));
+                match crate::shell::open_private_temp_file(&file) {
+                    Ok(f) => {
+                        created = Some((file, f));
+                        break 'outer;
+                    }
+                    Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                    Err(e) => {
+                        last_err = Some(e);
+                        break;
+                    }
                 }
-                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
-                Err(_) => return Ok(String::new()),
             }
         }
         let Some((file, f)) = created else {
+            if let Some(e) = last_err {
+                self.errmsg(io, &format!("cannot create temp file for process substitution: {}", crate::shell::io_err_text(&e)));
+            }
             return Ok(String::new());
         };
         crate::shell::register_temp(file.clone());
@@ -469,7 +517,9 @@ impl Shell {
             let _um = crate::umask::scope(sub.umask);
             let mut io2 = io.clone();
             io2.fds[1] = Some(std::sync::Arc::new(f));
-            let _ = sub.run_program(prog, &io2);
+            let _ = sub.run_program(prog, &mut io2);
+            crate::shell::flush_out();
+            sub.finish_procsub_jobs(&mut io2);
         } else {
             drop(f);
             crate::shell::register_outsub(file.clone(), std::sync::Arc::clone(prog), self.clone(), io.clone());
@@ -478,7 +528,8 @@ impl Shell {
     }
 
     pub fn command_subst(&mut self, prog: &Program, io: &Io) -> R<String> {
-        // $(< file)
+        // $(< file) and pure side-effect-free single commands: $(echo ...), $(printf ...),
+        // $(basename ...), $(dirname ...), $(pwd) — run in memory without pipe/thread/subshell clone.
         if prog.items.len() == 1 && !prog.items[0].background && prog.items[0].cmd.rest.is_empty() {
             let pl = &prog.items[0].cmd.first;
             if pl.cmds.len() == 1 && !pl.negate {
@@ -486,7 +537,7 @@ impl Shell {
                     if sc.words.is_empty() && sc.assigns.is_empty() && sc.redirs.len() == 1 && sc.redirs[0].op == RedirOp::In {
                         let target = match self.expand_redirect(&sc.redirs[0].target, io) {
                             Ok(t) => t,
-                            Err(crate::shell::RedirErr::Msg(e)) => {
+                            Err(crate::shell::RedirErr::Msg(e) | crate::shell::RedirErr::MsgAt(e, _)) => {
                                 self.errmsg(io, &e);
                                 return Ok(self.finish_subst(vec![], 1, io));
                             }
@@ -500,6 +551,13 @@ impl Shell {
                             }
                         });
                     }
+                    if let Some(res) = self.try_fast_cmdsub(sc, io)? {
+                        return Ok(res);
+                    }
+                }
+            } else if (2..=8).contains(&pl.cmds.len()) && !pl.negate && pl.time.is_none() && !self.opts.pipefail {
+                if let Some(res) = self.try_fast_cmdsub_pipe(pl, io)? {
+                    return Ok(res);
                 }
             }
         }
@@ -522,21 +580,21 @@ impl Shell {
         let _um = crate::umask::scope(sub.umask);
         let mut io2 = io.clone();
         io2.fds[1] = Some(std::sync::Arc::new(w));
-        let saved_top = crate::shell::TOP_IO.with(|t| t.borrow_mut().replace(io2.clone()));
         let broken = crate::shell::PIPE_BROKEN.with(|b| b.replace(false));
         let mark = crate::shell::outsub_mark();
-        let st = match sub.run_program(prog, &io2) {
+        let st = match sub.run_program(prog, &mut io2) {
             Ok(s) => s,
-            Err(Flow::Exit(s)) | Err(Flow::Return(s)) | Err(Flow::CmdAbort(s)) | Err(Flow::IntArith(s)) => s,
+            Err(Flow::Exit(s)) | Err(Flow::Return(s)) | Err(Flow::CmdAbort(s)) | Err(Flow::ArithAbort(s)) | Err(Flow::IntArith(s)) => s,
             Err(_) => 0,
         };
         sub.status = st;
-        let st = sub.run_exit_trap(&io2).unwrap_or(st);
+        let st = sub.run_exit_trap(&mut io2).unwrap_or(st);
+        crate::shell::flush_out();
+        sub.finish_procsub_jobs(&mut io2);
         // `>(cmd)` consumers still waiting (an `exec >(…)` inside, or one the program left when
         // it exited early) write into this substitution: run them before reading its end
         crate::shell::run_outsubs_since(mark, true);
         crate::shell::flush_out();
-        crate::shell::TOP_IO.with(|t| *t.borrow_mut() = saved_top);
         crate::shell::PIPE_BROKEN.with(|b| b.set(broken));
         drop(io2);
         drop(sub);
@@ -558,9 +616,339 @@ impl Shell {
             buf.pop();
             if path::IS_WIN && buf.last() == Some(&b'\r') { buf.pop(); }
         }
-        // Keep non-UTF-8 (e.g. GBK output from native Windows programs or binary bytes) intact:
-        // encode_raw_bytes round-trips invalid bytes through sentinels instead of U+FFFD loss.
-        crate::shell::encode_raw_bytes(&buf)
+        crate::shell::encode_raw_vec(buf)
+    }
+
+    fn try_fast_cmdsub(&mut self, sc: &SimpleCmd, io: &Io) -> R<Option<String>> {
+        if !sc.assigns.is_empty()
+            || sc.redirs.len() > 1
+            || sc.words.is_empty()
+            || self.opts.xtrace
+            || self.opts.nounset
+            || self.opts.noexec
+            || self.opts.failglob
+            || !self.traps.is_empty()
+            || self.rare.as_deref().is_some_and(|r| !r.subshell_traps.is_empty())
+            || self.has_nref
+        {
+            return Ok(None);
+        }
+        let cmd: &str = match sc.words[0].parts.as_slice() {
+            [WordPart::Lit(s)] | [WordPart::SQ(s)] => s.as_str(),
+            _ => return Ok(None),
+        };
+        let is_builtin_fast = matches!(cmd, "echo" | "printf" | "basename" | "dirname" | "pwd" | "cat");
+        let is_small_applet = matches!(
+            cmd,
+            "wc" | "md5sum" | "sha256sum" | "readlink" | "realpath" | "uname" | "whoami" | "nproc" | "date" | "expr"
+        );
+        if !is_builtin_fast && !is_small_applet {
+            return Ok(None);
+        }
+        if is_builtin_fast && !sc.redirs.is_empty() {
+            return Ok(None);
+        }
+        if !self.funcs.is_empty() && self.funcs.contains_key(cmd) {
+            return Ok(None);
+        }
+        if !sc.words[1..].iter().all(word_is_pure_for_cmdsub) {
+            return Ok(None);
+        }
+        if is_small_applet {
+            if sc.words.len() > 9
+                || !crate::fast::enabled()
+                || !matches!(self.resolve_command(cmd), crate::shell::Resolved::Applet)
+            {
+                return Ok(None);
+            }
+            if let Some(r) = sc.redirs.first() {
+                if r.op != RedirOp::In || !matches!(r.fd, None | Some(0)) || r.fd_var.is_some() || !word_is_pure_for_cmdsub(&r.target) {
+                    return Ok(None);
+                }
+            }
+            let args = self.expand_words(&sc.words[1..], io)?;
+            if args.iter().any(|a| a.starts_with("/dev/"))
+                || (cmd == "wc" && args.iter().any(|a| a.starts_with("--files0-from")))
+                || (cmd == "expr" && args.iter().map(|a| a.len()).sum::<usize>() > 2048)
+            {
+                return Ok(None);
+            }
+            let mut io2 = io.clone();
+            if let Some(r) = sc.redirs.first() {
+                let target = match self.expand_redirect(&r.target, io) {
+                    Ok(t) => t,
+                    Err(crate::shell::RedirErr::Msg(e) | crate::shell::RedirErr::MsgAt(e, _)) => {
+                        self.errmsg(io, &e);
+                        return Ok(Some(self.finish_subst(vec![], 1, io)));
+                    }
+                    Err(crate::shell::RedirErr::Flow(f)) => return Err(f),
+                };
+                if target.starts_with("/dev/") {
+                    return Ok(None);
+                }
+                match std::fs::File::open(path::resolve(&self.cwd, &target)) {
+                    Ok(f) => io2.fds[0] = Some(std::sync::Arc::new(f)),
+                    Err(e) => {
+                        self.errmsg(io, &format!("{}: {}", target, crate::shell::io_err_text(&e)));
+                        return Ok(Some(self.finish_subst(vec![], 1, io)));
+                    }
+                }
+            } else if matches!(cmd, "wc" | "md5sum" | "sha256sum") {
+                crate::builtins::note_other_reader();
+            }
+            let Ok((mut rd, wr)) = crate::shell::make_pipe() else {
+                return Ok(None);
+            };
+            crate::shell::flush_out();
+            io2.fds[1] = Some(std::sync::Arc::new(wr));
+            let mut argv = Vec::with_capacity(args.len() + 1);
+            argv.push(cmd.to_string());
+            argv.extend(args);
+            let broken = crate::shell::PIPE_BROKEN.with(|b| b.replace(false));
+            let ctx = crate::fast::applet_ctx(self, cmd, &[]);
+            let st_opt = crate::fast::try_run_stateless(&argv, &self.cwd, ctx.as_deref(), &io2);
+            crate::shell::flush_out();
+            crate::shell::PIPE_BROKEN.with(|b| b.set(broken));
+            drop(io2);
+            let Some(st) = st_opt else {
+                return Ok(None);
+            };
+            use std::io::Read as _;
+            let mut buf = Vec::with_capacity(128);
+            let _ = rd.read_to_end(&mut buf);
+            return Ok(Some(self.finish_subst(buf, st, io)));
+        }
+        if matches!(cmd, "basename" | "dirname" | "cat") {
+            if !crate::fast::enabled()
+                || !matches!(self.resolve_command(cmd), crate::shell::Resolved::Applet)
+                || (cmd != "cat" && self.get_str("POSIXLY_CORRECT").is_some())
+            {
+                return Ok(None);
+            }
+        }
+        let args = self.expand_words(&sc.words[1..], io)?;
+        match cmd {
+            "echo" => {
+                let out = crate::builtins::echo_bytes(&args, self.opts.xpg_echo);
+                Ok(Some(self.finish_subst(out, 0, io)))
+            }
+            "printf" => {
+                if let Some((out, st)) = crate::builtins::printf_capture(self, &args, io) {
+                    Ok(Some(self.finish_subst(out, st, io)))
+                } else {
+                    Ok(None)
+                }
+            }
+            "pwd" => {
+                if args.is_empty() || (args.len() == 1 && (args[0] == "-L" || args[0] == "-P")) {
+                    let phys = args.first().is_some_and(|a| a == "-P");
+                    let p = if phys {
+                        std::fs::canonicalize(&self.cwd).unwrap_or_else(|_| self.cwd.clone())
+                    } else {
+                        self.cwd.clone()
+                    };
+                    let mut out = path::to_posix(&p).into_bytes();
+                    out.push(b'\n');
+                    Ok(Some(self.finish_subst(out, 0, io)))
+                } else {
+                    Ok(None)
+                }
+            }
+            "basename" => {
+                if (args.len() == 1 || args.len() == 2) && !(args[0].starts_with('-') && args[0].len() > 1) {
+                    let norm = if path::IS_WIN { args[0].replace('\\', "/") } else { args[0].clone() };
+                    let b = if norm.is_empty() {
+                        String::new()
+                    } else {
+                        let t = norm.trim_end_matches('/');
+                        if t.is_empty() {
+                            "/".to_string()
+                        } else {
+                            t.rsplit('/').next().unwrap_or(t).to_string()
+                        }
+                    };
+                    let mut raw_b = crate::shell::decode_raw_bytes(&b).into_owned();
+                    if let Some(suf) = args.get(1) {
+                        let raw_suf = crate::shell::decode_raw_bytes(suf);
+                        if !raw_suf.is_empty() && raw_b.len() > raw_suf.len() && raw_b.ends_with(raw_suf.as_ref()) {
+                            raw_b.truncate(raw_b.len() - raw_suf.len());
+                        }
+                    }
+                    raw_b.push(b'\n');
+                    Ok(Some(self.finish_subst(raw_b, 0, io)))
+                } else {
+                    Ok(None)
+                }
+            }
+            "dirname" => {
+                if args.len() == 1 && !(args[0].starts_with('-') && args[0].len() > 1) {
+                    let norm = if path::IS_WIN { args[0].replace('\\', "/") } else { args[0].clone() };
+                    let out = crate::fast::dirname_of(&norm);
+                    let mut raw_out = crate::shell::decode_raw_bytes(&out).into_owned();
+                    raw_out.push(b'\n');
+                    Ok(Some(self.finish_subst(raw_out, 0, io)))
+                } else {
+                    Ok(None)
+                }
+            }
+            "cat" => {
+                if !args.is_empty()
+                    && args.iter().all(|a| !a.starts_with('-') && !a.starts_with("/dev/"))
+                {
+                    let mut total: Vec<u8> = Vec::new();
+                    for a in &args {
+                        let p = path::resolve(&self.cwd, a);
+                        let Ok(meta) = std::fs::metadata(&p) else { return Ok(None); };
+                        if !meta.is_file() {
+                            return Ok(None);
+                        }
+                        let Ok(b) = std::fs::read(&p) else { return Ok(None); };
+                        if args.len() == 1 {
+                            return Ok(Some(self.finish_subst(b, 0, io)));
+                        }
+                        total.extend_from_slice(&b);
+                    }
+                    Ok(Some(self.finish_subst(total, 0, io)))
+                } else {
+                    Ok(None)
+                }
+            }
+            _ => Ok(None),
+        }
+    }
+
+    /// Zero-pipe / zero-thread in-memory fusion for 2..=8 stage pipelines
+    /// `$(echo/printf ... | tr/wc/cut/base64/head/tail/sed/awk/jq/grep ...)`
+    /// plus 2-stage bounded-output zero-thread fusion for `uniq`/`sort`/`tac`/`md5sum`/`sha256sum`.
+    fn try_fast_cmdsub_pipe(&mut self, pl: &Pipeline, io: &Io) -> R<Option<String>> {
+        if self.opts.xtrace
+            || self.opts.nounset
+            || self.opts.noexec
+            || self.opts.failglob
+            || !self.traps.is_empty()
+            || self.rare.as_deref().is_some_and(|r| !r.subshell_traps.is_empty())
+            || self.has_nref
+            || !crate::fast::enabled()
+        {
+            return Ok(None);
+        }
+        let Command::Simple(sc0) = &*pl.cmds[0] else {
+            return Ok(None);
+        };
+        if !sc0.assigns.is_empty() || !sc0.redirs.is_empty() || sc0.words.is_empty() {
+            return Ok(None);
+        }
+        let cmd0: &str = match sc0.words[0].parts.as_slice() {
+            [WordPart::Lit(s)] | [WordPart::SQ(s)] => s.as_str(),
+            _ => return Ok(None),
+        };
+        if !matches!(cmd0, "echo" | "printf") {
+            return Ok(None);
+        }
+        if !self.funcs.is_empty() && self.funcs.contains_key(cmd0) {
+            return Ok(None);
+        }
+        if !sc0.words[1..].iter().all(word_is_pure_for_cmdsub) {
+            return Ok(None);
+        }
+        let mut stage_cmds: Vec<(&str, &SimpleCmd)> = Vec::with_capacity(pl.cmds.len() - 1);
+        let mut all_in_mem = true;
+        for c in &pl.cmds[1..] {
+            let Command::Simple(sc) = &**c else { return Ok(None); };
+            if !sc.assigns.is_empty() || !sc.redirs.is_empty() || sc.words.is_empty() {
+                return Ok(None);
+            }
+            let cname: &str = match sc.words[0].parts.as_slice() {
+                [WordPart::Lit(s)] | [WordPart::SQ(s)] => s.as_str(),
+                _ => return Ok(None),
+            };
+            let is_mem = matches!(
+                cname,
+                "tr" | "wc" | "cut" | "base64" | "head" | "tail" | "sed" | "awk" | "gawk" | "jq" | "grep" | "egrep" | "fgrep"
+            );
+            let is_bounded = pl.cmds.len() == 2
+                && matches!(cname, "uniq" | "sort" | "tac" | "md5sum" | "sha256sum");
+            if !is_mem && !is_bounded {
+                return Ok(None);
+            }
+            if !is_mem {
+                all_in_mem = false;
+            }
+            if !self.funcs.is_empty() && self.funcs.contains_key(cname) {
+                return Ok(None);
+            }
+            if !matches!(self.resolve_command(cname), crate::shell::Resolved::Applet) {
+                return Ok(None);
+            }
+            if !sc.words[1..].iter().all(word_is_pure_for_cmdsub) {
+                return Ok(None);
+            }
+            stage_cmds.push((cname, sc));
+        }
+        let args0 = self.expand_words(&sc0.words[1..], io)?;
+        let in_bytes = match cmd0 {
+            "echo" => crate::builtins::echo_bytes(&args0, self.opts.xpg_echo),
+            "printf" => match crate::builtins::printf_capture(self, &args0, io) {
+                Some((out, _)) => out,
+                None => return Ok(None),
+            },
+            _ => unreachable!(),
+        };
+        if all_in_mem {
+            let mut cur = in_bytes;
+            let mut last_st = 0i32;
+            for (cname, sc) in &stage_cmds {
+                let args_k = self.expand_words(&sc.words[1..], io)?;
+                if args_k.iter().any(|a| a.starts_with("/dev/")) {
+                    return Ok(None);
+                }
+                let Some((next, st_k)) = self.try_run_in_mem_stage(cname, &args_k, &cur, io) else {
+                    return Ok(None);
+                };
+                cur = next;
+                last_st = st_k;
+            }
+            return Ok(Some(self.finish_subst(cur, last_st, io)));
+        }
+        // 2-stage bounded-output zero-thread path for stdin-only `uniq`/`sort`/`tac`/`md5sum`/`sha256sum`.
+        let (cmd1, sc1) = stage_cmds[0];
+        let args1 = self.expand_words(&sc1.words[1..], io)?;
+        if args1.iter().any(|a| a.starts_with("/dev/")) || in_bytes.len() > 1024 {
+            return Ok(None);
+        }
+        let stdin_only_bounded = if matches!(cmd1, "md5sum" | "sha256sum") {
+            args1.is_empty() || args1.iter().all(|a| a == "-" || a == "-b" || a == "-t")
+        } else {
+            args1.iter().all(|a| a.starts_with('-') || a.bytes().all(|b| b.is_ascii_digit()))
+                && !args1.iter().any(|a| a == "-f" || a.starts_with("--files"))
+        };
+        if !stdin_only_bounded {
+            return Ok(None);
+        }
+        let Ok((r_in, mut w_in)) = crate::shell::make_pipe() else { return Ok(None); };
+        let Ok((mut r_out, w_out)) = crate::shell::make_pipe() else { return Ok(None); };
+        use std::io::{Read as _, Write as _};
+        if w_in.write_all(&in_bytes).is_err() {
+            return Ok(None);
+        }
+        drop(w_in);
+        crate::shell::flush_out();
+        let mut io2 = io.clone();
+        io2.fds[0] = Some(std::sync::Arc::new(r_in));
+        io2.fds[1] = Some(std::sync::Arc::new(w_out));
+        let mut argv = Vec::with_capacity(args1.len() + 1);
+        argv.push(cmd1.to_string());
+        argv.extend(args1);
+        let broken = crate::shell::PIPE_BROKEN.with(|b| b.replace(false));
+        let ctx = crate::fast::applet_ctx(self, cmd1, &[]);
+        let st_opt = crate::fast::try_run_stateless(&argv, &self.cwd, ctx.as_deref(), &io2);
+        crate::shell::flush_out();
+        crate::shell::PIPE_BROKEN.with(|b| b.set(broken));
+        drop(io2);
+        let Some(st) = st_opt else { return Ok(None); };
+        let mut buf = Vec::with_capacity(128);
+        let _ = r_out.read_to_end(&mut buf);
+        Ok(Some(self.finish_subst(buf, st, io)))
     }
 
     // A quoted scalar nameref to a[@] can expand to zero or many fields.
@@ -591,6 +979,10 @@ impl Shell {
             if n == 0 { return Ok(PVal::Str(self.arg0.clone())); }
             return Ok(self.pos.get(n - 1).cloned().map_or(PVal::Unset, PVal::Str));
         }
+        if self.is_circular_ref(name) {
+            self.errf(io, format_args!("warning: {}: circular name reference", name));
+            return Ok(PVal::Unset);
+        }
         // A scalar expansion needs one lookup, not a clone of the entire variable
         // (which may itself be a large array) followed by a second lookup.
         if matches!(pe.sub, Subscript::None) {
@@ -601,6 +993,27 @@ impl Shell {
             };
         }
         let star = matches!(pe.sub, Subscript::Star);
+        if name == "BASH_ALIASES" {
+            if let Subscript::Index(w) = &pe.sub {
+                let k = self.expand_nosplit(w, io)?;
+                if k.is_empty() {
+                    self.errf(io, format_args!("{}: bad array subscript", name));
+                    return Ok(PVal::Unset);
+                }
+                let val = self.rare.as_deref().and_then(|r| r.aliases.get(&k).cloned());
+                return Ok(val.map_or(PVal::Unset, PVal::Str));
+            }
+            let values: Vec<String> = self
+                .rare
+                .as_deref()
+                .map(|r| {
+                    let mut pairs: Vec<(&String, &String)> = r.aliases.iter().collect();
+                    crate::applets::sort_cold(&mut pairs, |a, b| a.0.cmp(b.0));
+                    pairs.into_iter().map(|(_, v)| v.clone()).collect()
+                })
+                .unwrap_or_default();
+            return Ok(PVal::List(values, u8::from(star)));
+        }
         if matches!(name, "FUNCNAME" | "BASH_SOURCE" | "BASH_LINENO" | "DIRSTACK") {
             let values = match name {
                 "FUNCNAME" => self.funcname_vec(),
@@ -609,7 +1022,10 @@ impl Shell {
                 _ => self.dirstack_vec(),
             };
             if let Subscript::Index(w) = &pe.sub {
-                let i = self.arith_word(w, io)?;
+                let i = self.arith_word(w, io).map_err(|f| match f {
+                    Flow::ArithAbort(s) | Flow::CmdAbort(s) => Flow::IntArith(s),
+                    other => other,
+                })?;
                 let i = if i < 0 { values.len() as i64 + i } else { i };
                 return Ok(values.get(i as usize).cloned().map_or(PVal::Unset, PVal::Str));
             }
@@ -624,7 +1040,10 @@ impl Shell {
                 }
                 self.get_elem(name, &k, 0)
             } else {
-                let i = self.arith_word(w, io)?;
+                let i = self.arith_word(w, io).map_err(|f| match f {
+                    Flow::ArithAbort(s) | Flow::CmdAbort(s) => Flow::IntArith(s),
+                    other => other,
+                })?;
                 if i < 0 {
                     let bound = match self.lookup(name).filter(|v| !v.unset).map(|v| &v.val) {
                         Some(Value::Arr(m)) => m.keys().last().map_or(0, |k| *k as i64 + 1),
@@ -674,7 +1093,7 @@ impl Shell {
                 let n = if matches!(name, "@" | "*") {
                     self.pos.len()
                 } else if matches!(pe.sub, Subscript::At | Subscript::Star)
-                    && !matches!(name, "FUNCNAME" | "BASH_SOURCE" | "BASH_LINENO" | "DIRSTACK")
+                    && !matches!(name, "FUNCNAME" | "BASH_SOURCE" | "BASH_LINENO" | "DIRSTACK" | "BASH_ALIASES")
                 {
                     match self.lookup(name).filter(|v| !v.unset).map(|v| &v.val) {
                         Some(Value::Arr(m)) => m.len(),
@@ -688,22 +1107,29 @@ impl Shell {
                     }
                 } else if matches!(pe.sub, Subscript::None) && !self.has_nref && is_plain_scalar_name(name) {
                     match self.lookup_raw(name).filter(|v| !v.unset).map(|v| &v.val) {
-                        Some(Value::Str(s)) => if s.is_ascii() { s.len() } else { s.chars().count() },
+                        Some(Value::Str(s)) => self.str_len_in_locale(s),
                         Some(Value::Int(n)) => n.to_string().len(),
                         Some(Value::Arr(m)) => match m.get(&0) {
-                            Some(s) => if s.is_ascii() { s.len() } else { s.chars().count() },
+                            Some(s) => self.str_len_in_locale(s),
                             None => { self.check_unset(pe, io)?; 0 }
                         },
                         Some(Value::Assoc(m)) => match m.get("0") {
-                            Some(s) => if s.is_ascii() { s.len() } else { s.chars().count() },
+                            Some(s) => self.str_len_in_locale(s),
                             None => { self.check_unset(pe, io)?; 0 }
                         },
                         None => { self.check_unset(pe, io)?; 0 }
                     }
                 } else {
                     match self.param_value(pe, io)? {
-                        PVal::Unset => { self.check_unset(pe, io)?; 0 }
-                        PVal::Str(s) => if s.is_ascii() { s.len() } else { s.chars().count() },
+                        PVal::Unset => {
+                            let arr_exists = matches!(pe.sub, Subscript::Index(_))
+                                && self.lookup(&pe.name).is_some_and(|v| !v.unset && matches!(v.val, Value::Arr(_) | Value::Assoc(_)));
+                            if !arr_exists {
+                                self.check_unset(pe, io)?;
+                            }
+                            0
+                        }
+                        PVal::Str(s) => self.str_len_in_locale(&s),
                         PVal::List(l, _) => l.len(),
                     }
                 };
@@ -712,7 +1138,7 @@ impl Shell {
             }
             ParamOp::PrefixNames(star) => {
                 let mut names: Vec<String> = self.globals.keys().filter(|k| k.starts_with(pe.name.as_str())).cloned().collect();
-                for f in &self.locals {
+                for f in self.locals.iter().flatten() {
                     for k in f.keys() {
                         if k.starts_with(pe.name.as_str()) && !names.contains(k) {
                             names.push(k.clone());
@@ -753,7 +1179,7 @@ impl Shell {
                                     }
                                 }
                                 Subscript::Index(_) => {
-                                    let pv = self.param_value(&ParamExp { name: pe.name.clone(), sub: pe.sub.clone(), op: ParamOp::Plain }, io)?;
+                                    let pv = self.param_value(&ParamExp { name: pe.name.clone(), sub: pe.sub.clone(), op: ParamOp::Plain, unbraced: false }, io)?;
                                     if matches!(pv, PVal::Unset) {
                                         self.check_unset(pe, io)?;
                                     } else if !(v.unset && f.is_empty()) {
@@ -812,7 +1238,7 @@ impl Shell {
                                     acc.push_str(&format!("declare -{} {}", flags, tail), dq, !dq);
                                 }
                             } else {
-                                let pv = self.param_value(&ParamExp { name: pe.name.clone(), sub: pe.sub.clone(), op: ParamOp::Plain }, io)?;
+                                let pv = self.param_value(&ParamExp { name: pe.name.clone(), sub: pe.sub.clone(), op: ParamOp::Plain, unbraced: false }, io)?;
                                 let elem_val = match pv {
                                     PVal::Str(s) => Some(s),
                                     PVal::List(mut l, _) if l.len() == 1 => Some(l.remove(0)),
@@ -861,11 +1287,21 @@ impl Shell {
                 }
             }
             ParamOp::Keys => {
-                let keys: Vec<String> = match self.lookup(&pe.name).filter(|v| !v.unset).map(|v| &v.val) {
-                    Some(Value::Arr(m)) => m.keys().map(|k| k.to_string()).collect(),
-                    Some(Value::Assoc(m)) => m.keys().cloned().collect(),
-                    Some(Value::Str(_) | Value::Int(_)) => vec!["0".into()],
-                    None => vec![],
+                let keys: Vec<String> = if pe.name == "BASH_ALIASES" {
+                    let mut ks: Vec<String> = self
+                        .rare
+                        .as_deref()
+                        .map(|r| r.aliases.keys().cloned().collect())
+                        .unwrap_or_default();
+                    crate::applets::sort_strs(&mut ks);
+                    ks
+                } else {
+                    match self.lookup(&pe.name).filter(|v| !v.unset).map(|v| &v.val) {
+                        Some(Value::Arr(m)) => m.keys().map(|k| k.to_string()).collect(),
+                        Some(Value::Assoc(m)) => m.keys().cloned().collect(),
+                        Some(Value::Str(_) | Value::Int(_)) => vec!["0".into()],
+                        None => vec![],
+                    }
                 };
                 self.emit_list(keys, u8::from(matches!(pe.sub, Subscript::Star)), dq, acc);
                 return Ok(());
@@ -907,12 +1343,18 @@ impl Shell {
             {
                 if matches!(self.lookup_raw(&pe.name).filter(|v| !v.unset).map(|v| &v.val), Some(Value::Str(_))) {
                     let o = self.arith_word(off, io)?;
-                    let (ascii, n) = match self.lookup_raw(&pe.name).map(|v| &v.val) {
+                    let (ascii, c_loc, n) = match self.lookup_raw(&pe.name).map(|v| &v.val) {
                         Some(Value::Str(s)) => {
                             let a = s.is_ascii();
-                            (a, if a { s.len() as i64 } else { s.chars().count() as i64 })
+                            if a {
+                                (true, false, s.len() as i64)
+                            } else if self.shell_is_c_locale() {
+                                (false, true, crate::shell::decode_raw_bytes(s).len() as i64)
+                            } else {
+                                (false, false, crate::shell::logical_char_count(s) as i64)
+                            }
                         }
-                        _ => (true, 0),
+                        _ => (true, false, 0),
                     };
                     if (o < 0 && n + o < 0) || o > n {
                         acc.push_str("", dq, !dq);
@@ -925,7 +1367,7 @@ impl Shell {
                             if l < 0 {
                                 if n + l < start {
                                     self.errf(io, format_args!("{}: substring expression < 0", l));
-                                    return Err(Flow::CmdAbort(1));
+                                    return Err(Flow::ArithAbort(1));
                                 }
                                 n + l
                             } else {
@@ -938,14 +1380,56 @@ impl Shell {
                         Some(Value::Str(s)) => {
                             if ascii {
                                 s[start as usize..end as usize].to_string()
+                            } else if c_loc {
+                                let raw = crate::shell::decode_raw_bytes(s);
+                                crate::shell::encode_raw_bytes(&raw[start as usize..end as usize])
                             } else {
-                                s.chars().skip(start as usize).take((end - start) as usize).collect()
+                                crate::shell::logical_char_slice(s, start as usize, (end - start) as usize)
                             }
                         }
                         _ => String::new(),
                     };
                     acc.push_str(&out, dq, !dq);
                     return Ok(());
+                }
+            }
+            ParamOp::Substr(off, len)
+                if matches!(pe.sub, Subscript::At | Subscript::Star)
+                    && is_plain_scalar_name(&pe.name) =>
+            {
+                if matches!(self.lookup(&pe.name).filter(|v| !v.unset).map(|v| &v.val), Some(Value::Arr(_))) {
+                    let o = self.arith_word(off, io)?;
+                    let take_n: Option<usize> = match len {
+                        Some(lw) => {
+                            let n = self.arith_word(lw, io)?;
+                            if n < 0 {
+                                self.errf(io, format_args!("{}: substring expression < 0", n));
+                                return Err(Flow::ArithAbort(1));
+                            }
+                            Some(n as usize)
+                        }
+                        None => None,
+                    };
+                    if let Some(crate::shell::Var { val: Value::Arr(m), unset: false, .. }) = self.lookup(&pe.name) {
+                        let sl: Vec<String> = if m.is_empty() || take_n == Some(0) {
+                            Vec::new()
+                        } else {
+                            let max_k = *m.keys().next_back().unwrap() as i64;
+                            let start = if o < 0 { max_k + 1 + o } else { o };
+                            if start < 0 {
+                                Vec::new()
+                            } else {
+                                let iter = m.range(start as usize..).map(|(_, v)| v.clone());
+                                match take_n {
+                                    Some(n) => iter.take(n).collect(),
+                                    None => iter.collect(),
+                                }
+                            }
+                        };
+                        let star = u8::from(matches!(pe.sub, Subscript::Star));
+                        self.emit_val(PVal::List(sl, star), dq, acc);
+                        return Ok(());
+                    }
                 }
             }
             _ => {}
@@ -998,7 +1482,8 @@ impl Shell {
                             };
                             if let Err(e) = r {
                                 self.errmsg(io, &e);
-                                return Err(Flow::CmdAbort(1));
+                                let code = if e.contains("readonly variable") { 2 } else { 1 };
+                                return Err(Flow::CmdAbort(code));
                             }
                             acc.push_str(&v, dq, !dq);
                             return Ok(());
@@ -1041,7 +1526,20 @@ impl Shell {
                 if let ParamOp::Substr(off, len) = &pe.op {
                     // slice of the list (sparse-key aware for indexed arrays)
                     let o = self.arith_word(off, io)?;
-                    let mut sl: Vec<String> = if pe.name == "@" || pe.name == "*" {
+                    let take_n: Option<usize> = match len {
+                        Some(lw) => {
+                            let n = self.arith_word(lw, io)?;
+                            if n < 0 {
+                                self.errf(io, format_args!("{}: substring expression < 0", n));
+                                return Err(Flow::ArithAbort(1));
+                            }
+                            Some(n as usize)
+                        }
+                        None => None,
+                    };
+                    let sl: Vec<String> = if take_n == Some(0) {
+                        Vec::new()
+                    } else if pe.name == "@" || pe.name == "*" {
                         let mut items = vec![self.arg0.clone()];
                         items.extend(l);
                         let start = if o < 0 {
@@ -1050,7 +1548,11 @@ impl Shell {
                         } else {
                             o as usize
                         };
-                        items.into_iter().skip(start).collect()
+                        let iter = items.into_iter().skip(start);
+                        match take_n {
+                            Some(n) => iter.take(n).collect(),
+                            None => iter.collect(),
+                        }
                     } else if let Some(crate::shell::Var { val: Value::Arr(m), unset: false, .. }) = self.lookup(&pe.name) {
                         if m.is_empty() {
                             vec![]
@@ -1060,7 +1562,11 @@ impl Shell {
                             if start < 0 {
                                 vec![]
                             } else {
-                                m.range(start as usize..).map(|(_, v)| v.clone()).collect()
+                                let iter = m.range(start as usize..).map(|(_, v)| v.clone());
+                                match take_n {
+                                    Some(n) => iter.take(n).collect(),
+                                    None => iter.collect(),
+                                }
                             }
                         }
                     } else {
@@ -1070,14 +1576,12 @@ impl Shell {
                         } else {
                             o as usize
                         };
-                        l.into_iter().skip(start).collect()
-                    };
-                    if let Some(lw) = len {
-                        let n = self.arith_word(lw, io)?;
-                        if n >= 0 {
-                            sl.truncate(n as usize);
+                        let iter = l.into_iter().skip(start);
+                        match take_n {
+                            Some(n) => iter.take(n).collect(),
+                            None => iter.collect(),
                         }
-                    }
+                    };
                     PVal::List(sl, star)
                 } else {
                     let mut out = vec![];
@@ -1138,14 +1642,14 @@ impl Shell {
                 }
             }
         }
-        let target = match self.param_value(&ParamExp { name: pe.name.clone(), sub: pe.sub.clone(), op: ParamOp::Plain }, io)? {
+        let target = match self.param_value(&ParamExp { name: pe.name.clone(), sub: pe.sub.clone(), op: ParamOp::Plain, unbraced: false }, io)? {
             PVal::Str(s) => s,
             // `${!@}` / `${!*}` / `${!arr[@]:-d}`: the values joined, then checked as a name
             PVal::List(l, _) => l.join(" "),
             // bash 5: `unset x; echo ${!x}` -> "x: invalid indirect expansion";
-            // an unset positional (`${!1}` with no arguments) expands to nothing, or
-            // under `set -u` is "!1: unbound variable"
-            PVal::Unset if crate::parser::is_name(&pe.name) => {
+            // an unset positional (`${!1}` with no arguments) or unset subscripted element
+            // (`${!a[0]}`) expands to nothing, or under `set -u` is "!...: unbound variable"
+            PVal::Unset if matches!(pe.sub, Subscript::None) && crate::parser::is_name(&pe.name) => {
                 self.errf(io, format_args!("{}: invalid indirect expansion", pe.name));
                 return Err(Flow::CmdAbort(1));
             }
@@ -1191,7 +1695,7 @@ impl Shell {
             Subscript::Index(w) => {
                 if matches!(inner, ParamOp::Assign(..)) {
                     // bash: `x='a[5]'; ${!x:=v}` -> "a[5]: invalid variable name"
-                    let shown_t = match self.param_value(&ParamExp { name: pe.name.clone(), sub: pe.sub.clone(), op: ParamOp::Plain }, io)? {
+                    let shown_t = match self.param_value(&ParamExp { name: pe.name.clone(), sub: pe.sub.clone(), op: ParamOp::Plain, unbraced: false }, io)? {
                         PVal::Str(s) => s,
                         PVal::List(l, _) => l.join(" "),
                         PVal::Unset => String::new(),
@@ -1211,7 +1715,7 @@ impl Shell {
             }
             other => other.clone(),
         };
-        let tpe = ParamExp { name: target_pe.name.clone(), sub, op: ParamOp::Plain };
+        let tpe = ParamExp { name: target_pe.name.clone(), sub, op: ParamOp::Plain, unbraced: false };
         if !defaultish || matches!(inner, ParamOp::Error(..)) {
             let val = self.param_value(&tpe, io)?;
             if matches!(inner, ParamOp::Error(..)) {
@@ -1399,48 +1903,211 @@ impl Shell {
         false
     }
 
-    fn apply_op(&mut self, op: &ParamOp, s: String, io: &Io) -> R<String> {
+    #[inline]
+    fn str_len_in_locale(&self, s: &str) -> usize {
+        if s.is_ascii() {
+            s.len()
+        } else if self.shell_is_c_locale() {
+            crate::shell::decode_raw_bytes(s).len()
+        } else {
+            crate::shell::logical_char_count(s)
+        }
+    }
+
+    fn apply_op(&mut self, op: &ParamOp, mut s: String, io: &Io) -> R<String> {
         Ok(match op {
             ParamOp::Plain => s,
             ParamOp::RemPrefix(longest, w) => {
-                let ext = self.opts.extglob();
-                let pat = self.expand_pattern_ext(w, ext, io)?;
-                if s.len() <= 64 {
-                    let mut buf = ['\0'; 64];
-                    let mut n = 0;
-                    for c in s.chars() { buf[n] = c; n += 1; }
-                    match pat.match_prefix(&buf[..n], *longest) {
-                        Some(k) => buf[k..n].iter().collect(),
-                        None => s,
-                    }
-                } else {
-                    let cs: Vec<char> = s.chars().collect();
-                    match pat.match_prefix(&cs, *longest) {
-                        Some(n) => cs[n..].iter().collect(),
-                        None => s,
+                if !s.is_ascii() && self.shell_is_c_locale() {
+                    let pat_chars = self.expand_tagged(w, true, io)?;
+                    let lpat = pattern::compile_ext(&tagged_to_latin1_bytes(&pat_chars), self.opts.extglob());
+                    let res = apply_rem_prefix_pat(shell_str_to_latin1(&s), &lpat, *longest);
+                    return Ok(latin1_to_shell_str(&res));
+                }
+                if let Some((pat_s, quoted)) = simple_pat_word(w) {
+                    match try_fast_rem_prefix(s, *longest, pat_s, quoted) {
+                        Ok(res) => return Ok(res),
+                        Err(orig) => {
+                            let ext = self.opts.extglob();
+                            let pat = self.expand_pattern_ext(w, ext, io)?;
+                            return Ok(apply_rem_prefix_pat(orig, &pat, *longest));
+                        }
                     }
                 }
+                let ext = self.opts.extglob();
+                let pat = self.expand_pattern_ext(w, ext, io)?;
+                apply_rem_prefix_pat(s, &pat, *longest)
             }
             ParamOp::RemSuffix(longest, w) => {
-                let ext = self.opts.extglob();
-                let pat = self.expand_pattern_ext(w, ext, io)?;
-                if s.len() <= 64 {
-                    let mut buf = ['\0'; 64];
-                    let mut n = 0;
-                    for c in s.chars() { buf[n] = c; n += 1; }
-                    match pat.match_suffix(&buf[..n], *longest) {
-                        Some(k) => buf[..k].iter().collect(),
-                        None => s,
-                    }
-                } else {
-                    let cs: Vec<char> = s.chars().collect();
-                    match pat.match_suffix(&cs, *longest) {
-                        Some(n) => cs[..n].iter().collect(),
-                        None => s,
+                if !s.is_ascii() && self.shell_is_c_locale() {
+                    let pat_chars = self.expand_tagged(w, true, io)?;
+                    let lpat = pattern::compile_ext(&tagged_to_latin1_bytes(&pat_chars), self.opts.extglob());
+                    let res = apply_rem_suffix_pat(shell_str_to_latin1(&s), &lpat, *longest);
+                    return Ok(latin1_to_shell_str(&res));
+                }
+                if let Some((pat_s, quoted)) = simple_pat_word(w) {
+                    match try_fast_rem_suffix(s, *longest, pat_s, quoted) {
+                        Ok(res) => return Ok(res),
+                        Err(orig) => {
+                            let ext = self.opts.extglob();
+                            let pat = self.expand_pattern_ext(w, ext, io)?;
+                            return Ok(apply_rem_suffix_pat(orig, &pat, *longest));
+                        }
                     }
                 }
+                let ext = self.opts.extglob();
+                let pat = self.expand_pattern_ext(w, ext, io)?;
+                apply_rem_suffix_pat(s, &pat, *longest)
             }
             ParamOp::Replace(mode, pw, rw) => {
+                if !s.is_ascii() && self.shell_is_c_locale() {
+                    let pat_chars = self.expand_tagged(pw, true, io)?;
+                    let lpat_chars = tagged_to_latin1_bytes(&pat_chars);
+                    let pat_empty = lpat_chars.is_empty();
+                    let mut lpat = pattern::compile_ext(&lpat_chars, self.opts.extglob());
+                    lpat.nocase = self.opts.nocasematch;
+                    let rep = self.expand_tagged(rw, true, io)?;
+                    let expand_amp = rep.iter().any(|&(c, q)| !q && c == '&')
+                        && !self.opts.misc_shopt.iter().any(|x| x == "patsub_replacement");
+                    let lrep = tagged_to_latin1_bytes(&rep);
+                    let res = replace_pattern(&shell_str_to_latin1(&s), &lpat, pat_empty, &lrep, *mode, expand_amp);
+                    return Ok(latin1_to_shell_str(&res));
+                }
+                // Zero-compile fast path for plain literal pattern & literal replacement (e.g. `${s//_/-}`).
+                if !self.opts.nocasematch {
+                    let lit_pat: Option<&str> = match pw.parts.as_slice() {
+                        [WordPart::Lit(t)]
+                            if !t.is_empty()
+                                && !t.bytes().any(|b| matches!(b, b'*' | b'?' | b'[' | b'\\' | b'@' | b'+' | b'!' | b')')) =>
+                        {
+                            Some(t.as_str())
+                        }
+                        _ => None,
+                    };
+                    let lit_rep: Option<&str> = match rw.parts.as_slice() {
+                        [] => Some(""),
+                        [WordPart::Lit(t)] if !t.bytes().any(|b| b == b'&' || b == b'\\') => Some(t.as_str()),
+                        _ => None,
+                    };
+                    if let (Some(needle), Some(rep_s)) = (lit_pat, lit_rep) {
+                        let m = *mode;
+                        if needle.is_empty() {
+                            return Ok(s);
+                        }
+                        if m == 1 && needle.len() == 1 && rep_s.len() == 1 && needle.is_ascii() && rep_s.is_ascii() {
+                            let pb = needle.as_bytes()[0];
+                            let rb = rep_s.as_bytes()[0];
+                            if pb != rb {
+                                let mut bs = s.into_bytes();
+                                for b in &mut bs {
+                                    if *b == pb {
+                                        *b = rb;
+                                    }
+                                }
+                                // Replacing one ASCII byte with another preserves UTF-8 validity.
+                                return Ok(String::from_utf8(bs).unwrap());
+                            }
+                            return Ok(s);
+                        }
+                        if m == 2 {
+                            return Ok(if let Some(rest) = s.strip_prefix(needle) {
+                                let mut out = String::with_capacity(rep_s.len() + rest.len());
+                                out.push_str(rep_s);
+                                out.push_str(rest);
+                                out
+                            } else {
+                                s
+                            });
+                        }
+                        if m == 3 {
+                            return Ok(if let Some(rest) = s.strip_suffix(needle) {
+                                let mut out = String::with_capacity(rest.len() + rep_s.len());
+                                out.push_str(rest);
+                                out.push_str(rep_s);
+                                out
+                            } else {
+                                s
+                            });
+                        }
+                        let nb = needle.as_bytes();
+                        let sb = s.as_bytes();
+                        if m == 0 {
+                            let hit = if nb.len() == 1 {
+                                memchr::memchr(nb[0], sb)
+                            } else {
+                                memchr::memmem::find(sb, nb)
+                            };
+                            return Ok(if let Some(pos) = hit {
+                                let mut out = String::with_capacity(s.len() - needle.len() + rep_s.len());
+                                out.push_str(&s[..pos]);
+                                out.push_str(rep_s);
+                                out.push_str(&s[pos + needle.len()..]);
+                                out
+                            } else {
+                                s
+                            });
+                        }
+                        // m == 1 (replace all)
+                        if nb.len() == 1 {
+                            let mut it = memchr::memchr_iter(nb[0], sb);
+                            if let Some(first) = it.next() {
+                                let mut out = String::with_capacity(s.len());
+                                let mut last = 0usize;
+                                let mut pos = first;
+                                loop {
+                                    out.push_str(&s[last..pos]);
+                                    out.push_str(rep_s);
+                                    last = pos + 1;
+                                    match it.next() {
+                                        Some(np) => pos = np,
+                                        None => break,
+                                    }
+                                }
+                                out.push_str(&s[last..]);
+                                return Ok(out);
+                            }
+                            return Ok(s);
+                        }
+                        let mut it = memchr::memmem::find_iter(sb, nb);
+                        if let Some(first) = it.next() {
+                            let mut out = String::with_capacity(s.len());
+                            let mut last = 0usize;
+                            let mut pos = first;
+                            loop {
+                                out.push_str(&s[last..pos]);
+                                out.push_str(rep_s);
+                                last = pos + needle.len();
+                                match it.next() {
+                                    Some(np) => pos = np,
+                                    None => break,
+                                }
+                            }
+                            out.push_str(&s[last..]);
+                            return Ok(out);
+                        }
+                        return Ok(s);
+                    }
+                }
+                // Cached glob pattern + plain-literal replacement fast path (e.g. `${x//_[0-9]*_/X}`).
+                if let [WordPart::Lit(pat_lit)] = pw.parts.as_slice() {
+                    if !pat_lit.is_empty() && !pat_lit.contains('\\') {
+                        let plain_rep: Option<&str> = match rw.parts.as_slice() {
+                            [] => Some(""),
+                            [WordPart::Lit(r)] if !r.bytes().any(|b| b == b'&' || b == b'\\') => Some(r.as_str()),
+                            [WordPart::SQ(r)] => Some(r.as_str()),
+                            [WordPart::DQ(inner)] => match inner.as_slice() {
+                                [] => Some(""),
+                                [WordPart::SQ(r)] | [WordPart::Lit(r)] if !r.bytes().any(|b| b == b'&' || b == b'\\') => Some(r.as_str()),
+                                _ => None,
+                            },
+                            _ => None,
+                        };
+                        if let Some(rep_s) = plain_rep {
+                            let pat = cached_replace_pattern(pat_lit, self.opts.extglob(), self.opts.nocasematch);
+                            return Ok(replace_pattern_plain_rep(&s, &pat, rep_s, *mode));
+                        }
+                    }
+                }
                 let pat_chars = self.expand_tagged(pw, true, io)?;
                 let pat_empty = pat_chars.is_empty();
                 let mut pat = pattern::compile_ext(&pat_chars, self.opts.extglob());
@@ -1452,8 +2119,15 @@ impl Shell {
             }
             ParamOp::Substr(off, len) => {
                 let ascii = s.is_ascii();
+                let c_loc = !ascii && self.shell_is_c_locale();
                 let o = self.arith_word(off, io)?;
-                let n = if ascii { s.len() as i64 } else { s.chars().count() as i64 };
+                let n = if ascii {
+                    s.len() as i64
+                } else if c_loc {
+                    crate::shell::decode_raw_bytes(&s).len() as i64
+                } else {
+                    crate::shell::logical_char_count(&s) as i64
+                };
                 if (o < 0 && n + o < 0) || o > n {
                     return Ok(String::new());
                 }
@@ -1464,7 +2138,7 @@ impl Shell {
                         if l < 0 {
                             if n + l < start {
                                 self.errf(io, format_args!("{}: substring expression < 0", l));
-                                return Err(Flow::CmdAbort(1));
+                                return Err(Flow::ArithAbort(1));
                             }
                             n + l
                         } else {
@@ -1475,11 +2149,50 @@ impl Shell {
                 };
                 if ascii {
                     s[start as usize..end as usize].to_string()
+                } else if c_loc {
+                    let raw = crate::shell::decode_raw_bytes(&s);
+                    crate::shell::encode_raw_bytes(&raw[start as usize..end as usize])
                 } else {
-                    s.chars().skip(start as usize).take((end - start) as usize).collect()
+                    crate::shell::logical_char_slice(&s, start as usize, (end - start) as usize)
                 }
             }
             ParamOp::Case(all, mode, pw) => {
+                if pw.is_none() && s.is_ascii() {
+                    if *all {
+                        match mode {
+                            1 => s.make_ascii_uppercase(),
+                            0 => s.make_ascii_lowercase(),
+                            _ => {
+                                let mut bs = s.into_bytes();
+                                for b in &mut bs {
+                                    if b.is_ascii_uppercase() {
+                                        *b = b.to_ascii_lowercase();
+                                    } else {
+                                        *b = b.to_ascii_uppercase();
+                                    }
+                                }
+                                return Ok(String::from_utf8(bs).unwrap());
+                            }
+                        }
+                        return Ok(s);
+                    }
+                    if !s.is_empty() {
+                        let mut bs = s.into_bytes();
+                        match mode {
+                            1 => bs[0] = bs[0].to_ascii_uppercase(),
+                            0 => bs[0] = bs[0].to_ascii_lowercase(),
+                            _ => {
+                                bs[0] = if bs[0].is_ascii_uppercase() {
+                                    bs[0].to_ascii_lowercase()
+                                } else {
+                                    bs[0].to_ascii_uppercase()
+                                };
+                            }
+                        }
+                        return Ok(String::from_utf8(bs).unwrap());
+                    }
+                    return Ok(s);
+                }
                 let pat = match pw {
                     Some(w) => {
                         let ext = self.opts.extglob();
@@ -1525,7 +2238,7 @@ impl Shell {
             }
             ParamOp::Transform(t) => match t {
                 'Q' | 'K' | 'k' => quote_q(&s),
-                'E' => crate::builtins::interpret_escapes(&s, false).0,
+                'E' => crate::builtins::interpret_ansic_escapes(&s),
                 'P' => prompt_expand(&s, self),
                 'U' => if self.shell_is_c_locale() { s.to_ascii_uppercase() } else { s.to_uppercase() },
                 'L' => if self.shell_is_c_locale() { s.to_ascii_lowercase() } else { s.to_lowercase() },
@@ -1552,6 +2265,45 @@ impl Shell {
     // -------------------------------------------------------------- globbing
 
     pub fn glob(&self, pat: &[(char, bool)]) -> Vec<String> {
+        #[inline]
+        fn is_tunnel_ch(c: char) -> bool {
+            (0x10FF7F..=0x10FFFF).contains(&(c as u32))
+        }
+        fn decode_comp<'a>(comp: &'a [(char, bool)]) -> std::borrow::Cow<'a, [(char, bool)]> {
+            if !comp.iter().any(|&(c, _)| is_tunnel_ch(c)) {
+                return std::borrow::Cow::Borrowed(comp);
+            }
+            let mut out: Vec<(char, bool)> = Vec::with_capacity(comp.len());
+            let mut run = String::new();
+            let flush_run = |run: &mut String, out: &mut Vec<(char, bool)>| {
+                if run.is_empty() {
+                    return;
+                }
+                let dec = path::decode_path(run);
+                for ch in dec.chars() {
+                    out.push((ch, true));
+                }
+                run.clear();
+            };
+            for &(c, q) in comp {
+                let is_magic = !q && matches!(c, '*' | '?' | '[' | ']' | '(' | ')' | '|' | '@' | '+' | '!');
+                if is_magic {
+                    flush_run(&mut run, &mut out);
+                    out.push((c, false));
+                } else {
+                    run.push(c);
+                }
+            }
+            flush_run(&mut run, &mut out);
+            std::borrow::Cow::Owned(out)
+        }
+        fn escape_disk_name<'a>(name: &'a str) -> std::borrow::Cow<'a, str> {
+            if name.chars().any(is_tunnel_ch) {
+                std::borrow::Cow::Owned(crate::shell::encode_raw_bytes(name.as_bytes()))
+            } else {
+                std::borrow::Cow::Borrowed(name)
+            }
+        }
         // split on '/'
         let mut comps: Vec<Vec<(char, bool)>> = vec![vec![]];
         for &(c, q) in pat {
@@ -1566,7 +2318,9 @@ impl Shell {
         let start = if absolute { 1 } else { 0 };
         let ncomp = comps.len();
         let globignore_set = self.get_str("GLOBIGNORE").is_some_and(|g| !g.is_empty());
-        for (ci, comp) in comps.iter().enumerate().skip(start) {
+        let mut ci = start;
+        while ci < ncomp {
+            let comp = decode_comp(&comps[ci]);
             let last = ci == ncomp - 1;
             if comp.is_empty() {
                 // trailing slash or '//' : keep directories only (skip empty zero-segment from `**/`)
@@ -1575,16 +2329,39 @@ impl Shell {
                     .filter(|r| !r.is_empty() && path::resolve(&self.cwd, r).is_dir())
                     .map(|r| if r.ends_with('/') { r } else { format!("{}/", r) })
                     .collect();
+                ci += 1;
                 continue;
             }
-            let mut p = pattern::compile(comp);
+            let extglob = self.opts.extglob();
+            let c_locale = self.shell_is_c_locale();
+            let mut p = pattern::compile_ext(&comp, extglob);
             p.nocase = self.opts.nocaseglob;
+            p.c_locale = c_locale;
             let globstar = self.opts.globstar && comp.len() == 2 && comp.iter().all(|x| x.0 == '*' && !x.1);
+            // Fused `**/PAT` fast path: when `**` is immediately followed by the final non-empty
+            // non-globstar component, match `PAT` during the single `read_dir` walk instead of
+            // calling `read_dir` twice on every directory in the tree.
+            let fused_next = if globstar && ci + 1 == ncomp - 1 {
+                let nc = decode_comp(&comps[ci + 1]);
+                let nc_gs = nc.len() == 2 && nc.iter().all(|x| x.0 == '*' && !x.1);
+                if !nc.is_empty() && !nc_gs {
+                    let mut np = pattern::compile_ext(&nc, extglob);
+                    np.nocase = self.opts.nocaseglob;
+                    np.c_locale = c_locale;
+                    let dot_ok_next = nc.first().map_or(false, |x| x.0 == '.') || self.opts.dotglob || globignore_set;
+                    Some((np, dot_ok_next))
+                } else {
+                    None
+                }
+            } else {
+                None
+            };
             let mut next = vec![];
             for base in &results {
                 if !p.has_magic() {
                     let lit = p.literal();
-                    let cand = join_glob(base, &lit);
+                    let lit_esc = escape_disk_name(&lit);
+                    let cand = join_glob(base, &lit_esc);
                     if last {
                         if path::resolve(&self.cwd, &cand).symlink_metadata().is_ok() {
                             next.push(cand);
@@ -1595,32 +2372,114 @@ impl Shell {
                     continue;
                 }
                 if globstar {
+                    let root_native = if base.is_empty() { self.cwd.clone() } else { path::resolve(&self.cwd, base) };
+                    if !base.is_empty() && !root_native.is_dir() {
+                        continue;
+                    }
+                    if let Some((ref np, dot_ok_next)) = fused_next {
+                        let dot_dir = self.opts.dotglob || globignore_set;
+                        let mut visited: Vec<std::path::PathBuf> = Vec::new();
+                        let mut stack = vec![(base.clone(), root_native, 0usize)];
+                        let mut sym_dirs: Vec<(String, std::path::PathBuf)> = Vec::new();
+                        while let Some((d, d_native, depth)) = stack.pop() {
+                            if depth >= 256 {
+                                continue;
+                            }
+                            let Ok(rd) = std::fs::read_dir(&d_native) else {
+                                continue;
+                            };
+                            for entry in rd.flatten() {
+                                let os_name = entry.file_name();
+                                let name = os_name.to_string_lossy();
+                                if name == "." || name == ".." {
+                                    continue;
+                                }
+                                let starts_dot = name.starts_with('.');
+                                let match_leaf = (!starts_dot || dot_ok_next) && np.matches(&name);
+                                let can_descend = !starts_dot || dot_dir;
+                                if !match_leaf && !can_descend {
+                                    continue;
+                                }
+                                let ft = entry.file_type().ok();
+                                let is_sym = ft.as_ref().is_some_and(|t| t.is_symlink());
+                                let is_real_dir = ft.as_ref().is_some_and(|t| t.is_dir() && !t.is_symlink());
+                                if match_leaf {
+                                    next.push(join_glob(&d, &escape_disk_name(&name)));
+                                }
+                                if can_descend {
+                                    if is_real_dir {
+                                        let child_native = d_native.join(&os_name);
+                                        let ok_rec = if depth >= 32 {
+                                            match std::fs::canonicalize(&child_native) {
+                                                Ok(canon) => match visited.binary_search(&canon) {
+                                                    Ok(_) => false,
+                                                    Err(pos) => {
+                                                        visited.insert(pos, canon);
+                                                        true
+                                                    }
+                                                },
+                                                Err(_) => true,
+                                            }
+                                        } else {
+                                            true
+                                        };
+                                        if ok_rec {
+                                            stack.push((join_glob(&d, &name), child_native, depth + 1));
+                                        }
+                                    } else if is_sym {
+                                        let child_native = d_native.join(&os_name);
+                                        if child_native.is_dir() {
+                                            // Bash 5.2+: `**` includes symlink-to-dir itself (so `**/PAT`
+                                            // scans 1 level inside it), without recursing deeper through symlinks.
+                                            sym_dirs.push((join_glob(&d, &name), child_native));
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        for (sd, sd_native) in sym_dirs {
+                            if let Ok(rd) = std::fs::read_dir(&sd_native) {
+                                for entry in rd.flatten() {
+                                    let name = entry.file_name().to_string_lossy().into_owned();
+                                    if name == "." || name == ".." || (name.starts_with('.') && !dot_ok_next) {
+                                        continue;
+                                    }
+                                    if np.matches(&name) {
+                                        next.push(join_glob(&sd, &escape_disk_name(&name)));
+                                    }
+                                }
+                            }
+                        }
+                        continue;
+                    }
                     let mut acc = vec![if last && !base.is_empty() { format!("{}/", base.trim_end_matches('/')) } else { base.trim_end_matches('/').to_string() }];
                     if base.is_empty() {
                         acc = vec![String::new()];
                     }
                     let mut visited: Vec<std::path::PathBuf> = Vec::new();
-                    let root_native = if base.is_empty() { self.cwd.clone() } else { path::resolve(&self.cwd, base) };
-                    if let Ok(canon) = std::fs::canonicalize(&root_native) {
-                        visited.push(canon);
-                    }
-                    let mut stack = vec![(base.clone(), 0usize)];
-                    while let Some((d, depth)) = stack.pop() {
+                    let mut stack = vec![(base.clone(), root_native, 0usize)];
+                    while let Some((d, d_native, depth)) = stack.pop() {
                         if depth >= 256 {
                             continue;
                         }
-                        for name in self.list_dir(&d) {
-                            if name.starts_with('.') && !self.opts.dotglob {
+                        let Ok(rd) = std::fs::read_dir(&d_native) else {
+                            continue;
+                        };
+                        for entry in rd.flatten() {
+                            let os_name = entry.file_name();
+                            let name = os_name.to_string_lossy();
+                            if name == "." || name == ".." || (name.starts_with('.') && !(self.opts.dotglob || globignore_set)) {
                                 continue;
                             }
-                            let full = join_glob(&d, &name);
-                            let resolved = path::resolve(&self.cwd, &full);
-                            let is_sym = resolved.symlink_metadata().map(|m| m.file_type().is_symlink()).unwrap_or(false);
-                            if resolved.is_dir() {
+                            let ft = entry.file_type().ok();
+                            let is_sym = ft.as_ref().is_some_and(|t| t.is_symlink());
+                            let is_real_dir = ft.as_ref().is_some_and(|t| t.is_dir() && !t.is_symlink());
+                            if is_real_dir {
+                                let full = join_glob(&d, &name);
                                 acc.push(full.clone());
-                                // Bash 5.2+: globstar `**` does NOT descend through symbolic links to directories.
-                                if !is_sym {
-                                    let ok_recurse = match std::fs::canonicalize(&resolved) {
+                                let child_native = d_native.join(&os_name);
+                                let ok_recurse = if depth >= 32 {
+                                    match std::fs::canonicalize(&child_native) {
                                         Ok(canon) => match visited.binary_search(&canon) {
                                             Ok(_) => false,
                                             Err(pos) => {
@@ -1629,13 +2488,23 @@ impl Shell {
                                             }
                                         },
                                         Err(_) => true,
-                                    };
-                                    if ok_recurse {
-                                        stack.push((full, depth + 1));
                                     }
+                                } else {
+                                    true
+                                };
+                                if ok_recurse {
+                                    stack.push((full, child_native, depth + 1));
+                                }
+                            } else if is_sym {
+                                let child_native = d_native.join(&os_name);
+                                if child_native.is_dir() {
+                                    // Bash 5.2+: globstar `**` does NOT descend through symbolic links to directories.
+                                    acc.push(join_glob(&d, &name));
+                                } else if last {
+                                    acc.push(join_glob(&d, &name));
                                 }
                             } else if last {
-                                acc.push(full);
+                                acc.push(join_glob(&d, &name));
                             }
                         }
                     }
@@ -1643,23 +2512,39 @@ impl Shell {
                     next.extend(acc);
                     continue;
                 }
-                let dot_ok = comp.first().map_or(false, |x| x.0 == '.') || self.opts.dotglob || globignore_set;
-                let mut names = self.list_dir(base);
-                crate::applets::sort_strs(&mut names);
-                for name in names {
-                    if name.starts_with('.') && !dot_ok {
-                        continue;
+                let explicit_dot = comp.first().map_or(false, |x| x.0 == '.');
+                let dot_ok = explicit_dot || self.opts.dotglob || globignore_set;
+                let dir_native = if base.is_empty() { self.cwd.clone() } else { path::resolve(&self.cwd, base) };
+                if let Ok(rd) = std::fs::read_dir(&dir_native) {
+                    let mut matched: Vec<String> = Vec::new();
+                    if explicit_dot && !self.opts.globskipdots() && !globignore_set {
+                        for dot_entry in [".", ".."] {
+                            if p.matches(dot_entry) {
+                                matched.push(join_glob(base, dot_entry));
+                            }
+                        }
                     }
-                    if name == "." || name == ".." {
-                        continue;
-                    }
-                    if p.matches(&name) {
-                        let full = join_glob(base, &name);
-                        if !last && !path::resolve(&self.cwd, &full).is_dir() {
+                    for entry in rd.flatten() {
+                        let os_name = entry.file_name();
+                        let name = os_name.to_string_lossy();
+                        if name == "." || name == ".." || (name.starts_with('.') && !dot_ok) {
                             continue;
                         }
-                        next.push(full);
+                        if p.matches(&name) {
+                            if !last {
+                                let is_d = match entry.file_type() {
+                                    Ok(ft) if !ft.is_symlink() => ft.is_dir(),
+                                    _ => dir_native.join(&os_name).is_dir(),
+                                };
+                                if !is_d {
+                                    continue;
+                                }
+                            }
+                            matched.push(join_glob(base, &escape_disk_name(&name)));
+                        }
                     }
+                    crate::applets::sort_strs(&mut matched);
+                    next.extend(matched);
                 }
             }
             if globstar && next.len() > 1 {
@@ -1670,10 +2555,24 @@ impl Shell {
             if results.is_empty() {
                 break;
             }
+            ci += if fused_next.is_some() { 2 } else { 1 };
         }
         results.retain(|r| !r.is_empty());
         if let Some(gi) = self.get_str("GLOBIGNORE").filter(|g| !g.is_empty()) {
-            let pats: Vec<pattern::Pattern> = gi.split(':').filter(|x| !x.is_empty()).map(pattern::compile_str).collect();
+            let extglob = self.opts.extglob();
+            let c_locale = self.shell_is_c_locale();
+            let nocase = self.opts.nocaseglob;
+            let pats: Vec<pattern::Pattern> = gi
+                .split(':')
+                .filter(|x| !x.is_empty())
+                .map(|raw| {
+                    let mut p = pattern::compile_str_ext(raw, extglob);
+                    p.nocase = nocase;
+                    p.c_locale = c_locale;
+                    p.pathname = true;
+                    p
+                })
+                .collect();
             results.retain(|r| {
                 let base = r.trim_end_matches('/').rsplit('/').next().unwrap_or(r);
                 base != "." && base != ".." && !pats.iter().any(|p| p.matches(r))
@@ -1682,14 +2581,6 @@ impl Shell {
         crate::applets::sort_strs(&mut results);
         results.dedup();
         results
-    }
-
-    fn list_dir(&self, base: &str) -> Vec<String> {
-        let dir = if base.is_empty() { self.cwd.clone() } else { path::resolve(&self.cwd, base) };
-        match std::fs::read_dir(&dir) {
-            Ok(rd) => rd.filter_map(|e| e.ok()).map(|e| e.file_name().to_string_lossy().to_string()).collect(),
-            Err(_) => vec![],
-        }
     }
 }
 
@@ -1900,8 +2791,305 @@ fn replace_pattern(s: &str, pat: &Pattern, pat_empty: bool, rep: &[(char, bool)]
     out
 }
 
-/// Keep slices of the original expansion. Empty quotes matter at their exact
-/// position: $x"" and ""$x are different when x starts/ends with IFS space.
+thread_local! {
+    /// Small MRU cache for compiled glob patterns in `${var//pat/rep}` hot loops.
+    static PAT_SUB_CACHE: std::cell::RefCell<Vec<(String, bool, bool, std::rc::Rc<Pattern>)>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+}
+
+fn cached_replace_pattern(raw: &str, extglob: bool, nocase: bool) -> std::rc::Rc<Pattern> {
+    PAT_SUB_CACHE.with(|cell| {
+        let mut cache = cell.borrow_mut();
+        if let Some(pos) = cache.iter().position(|(s, e, nc, _)| *e == extglob && *nc == nocase && s == raw) {
+            if pos > 0 {
+                let item = cache.remove(pos);
+                cache.insert(0, item);
+            }
+            return std::rc::Rc::clone(&cache[0].3);
+        }
+        let tagged: Vec<(char, bool)> = raw.chars().map(|c| (c, false)).collect();
+        let mut pat = pattern::compile_ext(&tagged, extglob);
+        pat.nocase = nocase;
+        let rc = std::rc::Rc::new(pat);
+        if cache.len() >= 16 {
+            cache.pop();
+        }
+        cache.insert(0, (raw.to_string(), extglob, nocase, std::rc::Rc::clone(&rc)));
+        rc
+    })
+}
+
+fn replace_pattern_plain_rep_chars(cs: &[char], s: &str, pat: &Pattern, rep: &str, mode: u8) -> String {
+    let mut out = String::with_capacity(s.len());
+    if mode == 3 {
+        let Some(start) = pat.match_suffix(cs, true) else { return s.to_owned(); };
+        out.extend(&cs[..start]);
+        out.push_str(rep);
+        return out;
+    }
+    if mode == 2 {
+        let Some(n) = pat.match_prefix(cs, true) else { return s.to_owned(); };
+        out.push_str(rep);
+        out.extend(&cs[n..]);
+        return out;
+    }
+    let has_ext = pat.has_ext();
+    let has_star = pat.has_star();
+    let fixed_len = if !has_ext && !has_star { Some(pat.len()) } else { None };
+    let mut i = 0;
+    while i < cs.len() {
+        let end_opt = if let Some(plen) = fixed_len {
+            if i + plen <= cs.len() && pat.match_chars(&cs[i..i + plen]) {
+                Some(i + plen)
+            } else {
+                None
+            }
+        } else if !has_ext {
+            let (m, exhausted) = pat.match_prefix_status(&cs[i..], true);
+            if m.is_none() && exhausted {
+                out.extend(&cs[i..]);
+                break;
+            }
+            m.map(|len| i + len)
+        } else {
+            (i..=cs.len()).rev().find(|&end| pat.match_chars(&cs[i..end]))
+        };
+        if let Some(end) = end_opt {
+            out.push_str(rep);
+            if end > i {
+                i = end;
+                if mode == 0 {
+                    out.extend(&cs[i..]);
+                    break;
+                }
+            } else {
+                if mode == 0 {
+                    out.extend(&cs[i..]);
+                    break;
+                }
+                out.push(cs[i]);
+                i += 1;
+            }
+        } else {
+            out.push(cs[i]);
+            i += 1;
+        }
+    }
+    out
+}
+
+fn replace_pattern_plain_rep(s: &str, pat: &Pattern, rep: &str, mode: u8) -> String {
+    if s.len() <= 64 {
+        let mut buf = ['\0'; 64];
+        let mut n = 0usize;
+        for c in s.chars() {
+            buf[n] = c;
+            n += 1;
+        }
+        replace_pattern_plain_rep_chars(&buf[..n], s, pat, rep, mode)
+    } else {
+        let cs: Vec<char> = s.chars().collect();
+        replace_pattern_plain_rep_chars(&cs, s, pat, rep, mode)
+    }
+}
+
+/// Zero-allocation byte-range computation for `y=${x##*/}` / `z=${y%.*}` assignments.
+/// Returns `Some((lo, hi))` byte slice bounds into `src` if handled by the fast path.
+pub fn try_fast_strip_bounds(src: &str, op: &ParamOp) -> Option<(usize, usize)> {
+    match op {
+        ParamOp::RemPrefix(longest, w) => {
+            let (pat, quoted) = simple_pat_word(w)?;
+            if quoted {
+                return Some(if !pat.is_empty() && src.starts_with(pat) { (pat.len(), src.len()) } else { (0, src.len()) });
+            }
+            let pb = pat.as_bytes();
+            if pb.iter().any(|&b| matches!(b, b'?' | b'[' | b'\\' | b'(')) {
+                return None;
+            }
+            let Some(star) = memchr::memchr(b'*', pb) else {
+                return Some(if !pat.is_empty() && src.starts_with(pat) { (pat.len(), src.len()) } else { (0, src.len()) });
+            };
+            if memchr::memchr(b'*', &pb[star + 1..]).is_some() {
+                return None;
+            }
+            let head = &pat[..star];
+            let tail = &pat[star + 1..];
+            if !src.starts_with(head) {
+                return Some((0, src.len()));
+            }
+            let rest_off = head.len();
+            let cut = if tail.is_empty() {
+                if *longest { src.len() } else { rest_off }
+            } else {
+                let rest_b = &src.as_bytes()[rest_off..];
+                let found = match (tail.as_bytes(), *longest) {
+                    (&[b], true) => memchr::memrchr(b, rest_b),
+                    (&[b], false) => memchr::memchr(b, rest_b),
+                    (tb, true) => memchr::memmem::rfind(rest_b, tb),
+                    (tb, false) => memchr::memmem::find(rest_b, tb),
+                };
+                match found {
+                    Some(pos) => rest_off + pos + tail.len(),
+                    None => 0,
+                }
+            };
+            Some((cut, src.len()))
+        }
+        ParamOp::RemSuffix(longest, w) => {
+            let (pat, quoted) = simple_pat_word(w)?;
+            if quoted {
+                return Some(if !pat.is_empty() && src.ends_with(pat) { (0, src.len() - pat.len()) } else { (0, src.len()) });
+            }
+            let pb = pat.as_bytes();
+            if pb.iter().any(|&b| matches!(b, b'?' | b'[' | b'\\' | b'(')) {
+                return None;
+            }
+            let Some(star) = memchr::memchr(b'*', pb) else {
+                return Some(if !pat.is_empty() && src.ends_with(pat) { (0, src.len() - pat.len()) } else { (0, src.len()) });
+            };
+            if memchr::memchr(b'*', &pb[star + 1..]).is_some() {
+                return None;
+            }
+            let head = &pat[..star];
+            let tail = &pat[star + 1..];
+            if !src.ends_with(tail) {
+                return Some((0, src.len()));
+            }
+            let end = src.len() - tail.len();
+            let keep = if head.is_empty() {
+                if *longest { 0 } else { end }
+            } else {
+                let prefix_b = &src.as_bytes()[..end];
+                let found = match (head.as_bytes(), *longest) {
+                    (&[b], true) => memchr::memchr(b, prefix_b),
+                    (&[b], false) => memchr::memrchr(b, prefix_b),
+                    (hb, true) => memchr::memmem::find(prefix_b, hb),
+                    (hb, false) => memchr::memmem::rfind(prefix_b, hb),
+                };
+                match found {
+                    Some(pos) => pos,
+                    None => src.len(),
+                }
+            };
+            Some((0, keep))
+        }
+        _ => None,
+    }
+}
+
+/// Zero-allocation stack-buffer replacement for `${s/pat/rep}`, `${s//pat/rep}`,
+/// `${s/#pat/rep}`, `${s/%pat/rep}` when `pat` and `rep` are plain literals (no globs,
+/// no `&`/`\` replacement specials, and `!nocasematch`). Returns `Some(written_len)`
+/// if the result fits inside `out` (guaranteed valid UTF-8), or `None` to fall back.
+pub fn try_fast_replace_into(src: &str, op: &ParamOp, out: &mut [u8]) -> Option<usize> {
+    let ParamOp::Replace(mode, pw, rw) = op else {
+        return None;
+    };
+    let needle: &str = match pw.parts.as_slice() {
+        [WordPart::Lit(t)]
+            if !t.is_empty()
+                && !t.bytes().any(|b| matches!(b, b'*' | b'?' | b'[' | b'\\' | b'@' | b'+' | b'!' | b')' | b'(')) =>
+        {
+            t.as_str()
+        }
+        [WordPart::SQ(t)] if !t.is_empty() => t.as_str(),
+        _ => return None,
+    };
+    let rep_s: &str = match rw.parts.as_slice() {
+        [] => "",
+        [WordPart::Lit(t)] if !t.bytes().any(|b| b == b'&' || b == b'\\') => t.as_str(),
+        [WordPart::SQ(t)] => t.as_str(),
+        [WordPart::DQ(inner)] => match inner.as_slice() {
+            [] => "",
+            [WordPart::Lit(t)] if !t.bytes().any(|b| b == b'&' || b == b'\\') => t.as_str(),
+            [WordPart::SQ(t)] => t.as_str(),
+            _ => return None,
+        },
+        _ => return None,
+    };
+    let sb = src.as_bytes();
+    let nb = needle.as_bytes();
+    let rb = rep_s.as_bytes();
+    let m = *mode;
+    if m == 1 && nb.len() == 1 && rb.len() == 1 && needle.is_ascii() && rep_s.is_ascii() {
+        if sb.len() > out.len() {
+            return None;
+        }
+        let pb = nb[0];
+        let r0 = rb[0];
+        let dst = &mut out[..sb.len()];
+        dst.copy_from_slice(sb);
+        if pb != r0 {
+            for b in dst.iter_mut() {
+                if *b == pb {
+                    *b = r0;
+                }
+            }
+        }
+        return Some(sb.len());
+    }
+    let mut w = 0usize;
+    let push = |out: &mut [u8], w: &mut usize, chunk: &[u8]| -> Option<()> {
+        let end = w.checked_add(chunk.len())?;
+        if end > out.len() {
+            return None;
+        }
+        out[*w..end].copy_from_slice(chunk);
+        *w = end;
+        Some(())
+    };
+    match m {
+        2 => {
+            if let Some(rest) = sb.strip_prefix(nb) {
+                push(out, &mut w, rb)?;
+                push(out, &mut w, rest)?;
+            } else {
+                push(out, &mut w, sb)?;
+            }
+        }
+        3 => {
+            if let Some(rest) = sb.strip_suffix(nb) {
+                push(out, &mut w, rest)?;
+                push(out, &mut w, rb)?;
+            } else {
+                push(out, &mut w, sb)?;
+            }
+        }
+        0 => {
+            let hit = if nb.len() == 1 {
+                memchr::memchr(nb[0], sb)
+            } else {
+                memchr::memmem::find(sb, nb)
+            };
+            if let Some(pos) = hit {
+                push(out, &mut w, &sb[..pos])?;
+                push(out, &mut w, rb)?;
+                push(out, &mut w, &sb[pos + nb.len()..])?;
+            } else {
+                push(out, &mut w, sb)?;
+            }
+        }
+        1 => {
+            let mut last = 0usize;
+            if nb.len() == 1 {
+                for pos in memchr::memchr_iter(nb[0], sb) {
+                    push(out, &mut w, &sb[last..pos])?;
+                    push(out, &mut w, rb)?;
+                    last = pos + 1;
+                }
+            } else {
+                for pos in memchr::memmem::find_iter(sb, nb) {
+                    push(out, &mut w, &sb[last..pos])?;
+                    push(out, &mut w, rb)?;
+                    last = pos + nb.len();
+                }
+            }
+            push(out, &mut w, &sb[last..])?;
+        }
+        _ => return None,
+    }
+    Some(w)
+}
 fn split_field<'a>(f: &'a [XC], trailing_quote: bool, ifs: &str) -> Vec<&'a [XC]> {
     let mut out = vec![];
     let mut start = 0;
@@ -1930,6 +3118,137 @@ fn split_field<'a>(f: &'a [XC], trailing_quote: bool, ifs: &str) -> Vec<&'a [XC]
 /// Brace expansion `{a,b}` / `{1..5}` / `{a..e}`. Only unquoted literal `{`, `,`, `}` are
 /// structural; quoted text and expansions inside the braces travel with their alternative
 /// (`{a,"b c"}` -> `a`, `b c`).
+/// Direct expansion for a single plain-literal brace expression (`{1..20000}`, `p{a,b}s`)
+/// with no nested `{`, no `$`, no `\`, and no glob metacharacters (`*`, `?`, `[`).
+fn try_expand_plain_brace(s: &str, out: &mut Vec<String>) -> bool {
+    let bs = s.as_bytes();
+    let Some(open) = memchr::memchr(b'{', bs) else {
+        return false;
+    };
+    if open > 0 && bs[open - 1] == b'$' {
+        return false;
+    }
+    let Some(rel_close) = memchr::memchr(b'}', &bs[open + 1..]) else {
+        return false;
+    };
+    let close = open + 1 + rel_close;
+    let pre = &s[..open];
+    let inner = &s[open + 1..close];
+    let post = &s[close + 1..];
+    // Bail out if another `{`, `}`, `\`, `~`, `(`, or glob character exists anywhere.
+    if inner.as_bytes().iter().any(|&b| matches!(b, b'{' | b'}' | b'\\' | b'*' | b'?' | b'[' | b'(' | b'~'))
+        || pre.as_bytes().iter().any(|&b| matches!(b, b'\\' | b'*' | b'?' | b'[' | b'(' | b'~'))
+        || post.as_bytes().iter().any(|&b| matches!(b, b'{' | b'}' | b'\\' | b'*' | b'?' | b'[' | b'('))
+    {
+        return false;
+    }
+    let push_joined = |out: &mut Vec<String>, item: &str| {
+        if pre.is_empty() && post.is_empty() {
+            if !item.is_empty() {
+                out.push(item.to_string());
+            }
+        } else {
+            let mut buf = String::with_capacity(pre.len() + item.len() + post.len());
+            buf.push_str(pre);
+            buf.push_str(item);
+            buf.push_str(post);
+            out.push(buf);
+        }
+    };
+    if inner.contains(',') {
+        let mut count = 1usize;
+        for &b in inner.as_bytes() {
+            if b == b',' {
+                count += 1;
+            }
+        }
+        out.reserve(count);
+        for part in inner.split(',') {
+            push_joined(out, part);
+        }
+        return true;
+    }
+    let mut parts_it = inner.split("..");
+    let (Some(p0), Some(p1)) = (parts_it.next(), parts_it.next()) else {
+        return false;
+    };
+    let p2 = parts_it.next();
+    if parts_it.next().is_some() {
+        return false;
+    }
+    let step: i64 = match p2 {
+        Some(ps) => match ps.parse::<i64>() {
+            Ok(i64::MIN) => return false,
+            Ok(0) => 1,
+            Ok(v) => v.abs(),
+            Err(_) => return false,
+        },
+        None => 1,
+    };
+    if let (Ok(a), Ok(b)) = (p0.parse::<i64>(), p1.parse::<i64>()) {
+        let is_zpad = |t: &str| (t.starts_with('0') && t.len() > 1) || (t.starts_with("-0") && t.len() > 2);
+        let width = if is_zpad(p0) || is_zpad(p1) {
+            p0.len().max(p1.len())
+        } else {
+            0
+        };
+        let span = a.abs_diff(b) / (step as u64) + 1;
+        let cap = (span as usize).min(100_001);
+        out.reserve(cap);
+        let mut x = a;
+        let mut n = 0usize;
+        let mut num_buf = [0u8; 24];
+        loop {
+            if width > 0 {
+                let s_num = format!("{:0w$}", x, w = width);
+                push_joined(out, &s_num);
+            } else {
+                let s_num = fmt_i64_stack(x, &mut num_buf);
+                push_joined(out, s_num);
+            }
+            n += 1;
+            if n > 100_000 {
+                break;
+            }
+            if a <= b {
+                match x.checked_add(step) {
+                    Some(nx) if nx <= b => x = nx,
+                    _ => break,
+                }
+            } else {
+                match x.checked_sub(step) {
+                    Some(nx) if nx >= b => x = nx,
+                    _ => break,
+                }
+            }
+        }
+        return true;
+    }
+    false
+}
+
+#[inline]
+fn fmt_i64_stack(v: i64, buf: &mut [u8; 24]) -> &str {
+    let neg = v < 0;
+    let mut mag = v.unsigned_abs();
+    let mut pos = buf.len();
+    if mag == 0 {
+        pos -= 1;
+        buf[pos] = b'0';
+    } else {
+        while mag > 0 {
+            pos -= 1;
+            buf[pos] = b'0' + (mag % 10) as u8;
+            mag /= 10;
+        }
+    }
+    if neg {
+        pos -= 1;
+        buf[pos] = b'-';
+    }
+    std::str::from_utf8(&buf[pos..]).unwrap()
+}
+
 pub fn brace_expand(w: &Word) -> Vec<Word> {
     if !w.parts.iter().any(|p| matches!(p, WordPart::Lit(t) if t.contains('{'))) {
         return vec![w.clone()];
@@ -1967,6 +3286,15 @@ fn units_word(u: &[BU]) -> Word {
     for x in u {
         match x {
             BU::C(c) => {
+                if let Some(WordPart::Param(pe)) = parts.last_mut() {
+                    if pe.unbraced
+                        && crate::parser::is_name(&pe.name)
+                        && (*c == '_' || c.is_ascii_alphanumeric())
+                    {
+                        pe.name.push(*c);
+                        continue;
+                    }
+                }
                 if let Some(WordPart::Lit(s)) = parts.last_mut() {
                     s.push(*c);
                 } else {
@@ -2043,10 +3371,18 @@ fn brace_seq(inner: &str) -> Option<Vec<String>> {
     if parts.len() < 2 || parts.len() > 3 {
         return None;
     }
-    let step: i64 = if parts.len() == 3 { parts[2].parse().ok()? } else { 1 };
-    let step = if step == 0 { 1 } else { step.abs() };
+    let step: i64 = if parts.len() == 3 {
+        match parts[2].parse::<i64>().ok()? {
+            i64::MIN => return None,
+            0 => 1,
+            v => v.abs(),
+        }
+    } else {
+        1
+    };
     if let (Ok(a), Ok(b)) = (parts[0].parse::<i64>(), parts[1].parse::<i64>()) {
-        let width = if (parts[0].starts_with('0') && parts[0].len() > 1) || (parts[1].starts_with('0') && parts[1].len() > 1) {
+        let is_zpad = |t: &str| (t.starts_with('0') && t.len() > 1) || (t.starts_with("-0") && t.len() > 2);
+        let width = if is_zpad(parts[0]) || is_zpad(parts[1]) {
             parts[0].len().max(parts[1].len())
         } else {
             0
@@ -2059,14 +3395,14 @@ fn brace_seq(inner: &str) -> Option<Vec<String>> {
                 break;
             }
             if a <= b {
-                x += step;
-                if x > b {
-                    break;
+                match x.checked_add(step) {
+                    Some(nx) if nx <= b => x = nx,
+                    _ => break,
                 }
             } else {
-                x -= step;
-                if x < b {
-                    break;
+                match x.checked_sub(step) {
+                    Some(nx) if nx >= b => x = nx,
+                    _ => break,
                 }
             }
         }
@@ -2082,14 +3418,14 @@ fn brace_seq(inner: &str) -> Option<Vec<String>> {
             // In unquoted brace expansion, a generated `\` undergoes quote removal.
             v.push(if ch == '\\' { String::new() } else { ch.to_string() });
             if a <= b {
-                x += step;
-                if x > b {
-                    break;
+                match x.checked_add(step) {
+                    Some(nx) if nx <= b => x = nx,
+                    _ => break,
                 }
             } else {
-                x -= step;
-                if x < b {
-                    break;
+                match x.checked_sub(step) {
+                    Some(nx) if nx >= b => x = nx,
+                    _ => break,
                 }
             }
         }
@@ -2154,25 +3490,23 @@ pub(crate) fn quote_key(k: &str) -> String {
 /// `${x@P}`: the prompt escapes that make sense outside an interactive shell.
 fn prompt_expand(s: &str, sh: &Shell) -> String {
     let mut o = String::new();
+    let mut oct: Vec<u8> = Vec::new();
+    let flush_oct = |o: &mut String, oct: &mut Vec<u8>| {
+        if !oct.is_empty() {
+            o.push_str(&crate::shell::encode_raw_bytes(oct));
+            oct.clear();
+        }
+    };
     let mut it = s.chars().peekable();
     while let Some(c) = it.next() {
         if c != '\\' {
+            flush_oct(&mut o, &mut oct);
             o.push(c);
             continue;
         }
-        match it.next() {
-            Some('$') => o.push('$'),
-            Some('\\') => o.push('\\'),
-            Some('n') => o.push('\n'),
-            Some('a') => o.push('\x07'),
-            Some('e') => o.push('\x1b'),
-            Some('s') => o.push_str("bash"),
-            Some('u') => o.push_str(&sh.get_str("USER").or_else(|| sh.get_str("USERNAME")).unwrap_or_default()),
-            Some('w') => o.push_str(&sh.get_str("PWD").unwrap_or_default()),
-            Some('W') => o.push_str(sh.get_str("PWD").unwrap_or_default().rsplit('/').next().unwrap_or("")),
-            Some('h') | Some('H') => o.push_str(&sh.get_str("HOSTNAME").or_else(|| sh.get_str("COMPUTERNAME")).unwrap_or_default()),
-            Some('[') | Some(']') => {}
-            Some(d @ '0'..='7') => {
+        match it.peek().copied() {
+            Some('0'..='7') => {
+                let d = it.next().unwrap();
                 let mut v = (d as u32) - ('0' as u32);
                 for _ in 0..2 {
                     match it.peek() {
@@ -2183,13 +3517,24 @@ fn prompt_expand(s: &str, sh: &Shell) -> String {
                         _ => break,
                     }
                 }
-                let b = (v & 0xff) as u8;
-                if b < 0x80 {
-                    o.push(b as char);
-                } else {
-                    o.push(char::from_u32(0x10FF00 + b as u32).unwrap());
-                }
+                oct.push((v & 0xff) as u8);
+                continue;
             }
+            _ => flush_oct(&mut o, &mut oct),
+        }
+        match it.next() {
+            Some('$') => o.push('$'),
+            Some('\\') => o.push('\\'),
+            Some('n') => o.push('\n'),
+            Some('r') => o.push('\r'),
+            Some('a') => o.push('\x07'),
+            Some('e') => o.push('\x1b'),
+            Some('s') => o.push_str("bash"),
+            Some('u') => o.push_str(&sh.get_str("USER").or_else(|| sh.get_str("USERNAME")).unwrap_or_default()),
+            Some('w') => o.push_str(&sh.get_str("PWD").unwrap_or_default()),
+            Some('W') => o.push_str(sh.get_str("PWD").unwrap_or_default().rsplit('/').next().unwrap_or("")),
+            Some('h') | Some('H') => o.push_str(&sh.get_str("HOSTNAME").or_else(|| sh.get_str("COMPUTERNAME")).unwrap_or_default()),
+            Some('[') | Some(']') => {}
             Some(x) => {
                 o.push('\\');
                 o.push(x);
@@ -2197,6 +3542,7 @@ fn prompt_expand(s: &str, sh: &Shell) -> String {
             None => o.push('\\'),
         }
     }
+    flush_oct(&mut o, &mut oct);
     o
 }
 
@@ -2216,7 +3562,7 @@ enum Ind {
 /// anything (no `$(...)`, backquotes or process substitution, no nested operators), a
 /// positional parameter number, or one special parameter (`@ * # ? - $ !`).
 fn indirect_target(t: &str) -> Option<ParamExp> {
-    let plain = |name: String, sub: Subscript| Some(ParamExp { name, sub, op: ParamOp::Plain });
+    let plain = |name: String, sub: Subscript| Some(ParamExp { name, sub, op: ParamOp::Plain, unbraced: false });
     if t.is_empty() {
         return None;
     }
@@ -2299,7 +3645,7 @@ pub enum TargetErr {
 /// (no assignment, no pattern operators, no further indirection).
 pub(crate) fn inert_parts(parts: &[WordPart]) -> bool {
     parts.iter().all(|p| match p {
-        WordPart::Lit(_) | WordPart::SQ(_) | WordPart::Tilde(_) => true,
+        WordPart::Lit(_) | WordPart::SQ(_) | WordPart::ExtQuote(..) | WordPart::Tilde(_) => true,
         WordPart::DQ(v) => inert_parts(v),
         WordPart::Arith(w) => inert_parts(&w.parts),
         WordPart::Param(pe) => {
@@ -2311,4 +3657,266 @@ pub(crate) fn inert_parts(parts: &[WordPart]) -> bool {
         }
         WordPart::CmdSub(_) | WordPart::ProcSub(..) => false,
     })
+}
+
+fn simple_pat_word(w: &Word) -> Option<(&str, bool)> {
+    match w.parts.as_slice() {
+        [] => Some(("", true)),
+        [WordPart::Lit(s)] => Some((s.as_str(), false)),
+        [WordPart::SQ(s)] => Some((s.as_str(), true)),
+        [WordPart::DQ(ps)] => match ps.as_slice() {
+            [] => Some(("", true)),
+            [WordPart::Lit(s)] | [WordPart::SQ(s)] => Some((s.as_str(), true)),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+fn try_fast_rem_prefix(mut s: String, longest: bool, pat: &str, quoted: bool) -> Result<String, String> {
+    if quoted {
+        if !pat.is_empty() && s.starts_with(pat) {
+            let cut = pat.len();
+            if cut == s.len() {
+                return Ok(String::new());
+            }
+            if s.capacity() <= 256 {
+                s.drain(..cut);
+                return Ok(s);
+            }
+            return Ok(s[cut..].to_string());
+        }
+        return Ok(s);
+    }
+    let pb = pat.as_bytes();
+    if pb.iter().any(|&b| matches!(b, b'?' | b'[' | b'\\' | b'(')) {
+        return Err(s);
+    }
+    let Some(star) = memchr::memchr(b'*', pb) else {
+        return try_fast_rem_prefix(s, longest, pat, true);
+    };
+    if memchr::memchr(b'*', &pb[star + 1..]).is_some() {
+        return Err(s);
+    }
+    let head = &pat[..star];
+    let tail = &pat[star + 1..];
+    if !s.starts_with(head) {
+        return Ok(s);
+    }
+    let rest_off = head.len();
+    let cut = if tail.is_empty() {
+        if longest {
+            return Ok(String::new());
+        }
+        rest_off
+    } else {
+        let rest_b = &s.as_bytes()[rest_off..];
+        let found = match (tail.as_bytes(), longest) {
+            (&[b], true) => memchr::memrchr(b, rest_b),
+            (&[b], false) => memchr::memchr(b, rest_b),
+            (tb, true) => memchr::memmem::rfind(rest_b, tb),
+            (tb, false) => memchr::memmem::find(rest_b, tb),
+        };
+        match found {
+            Some(pos) => rest_off + pos + tail.len(),
+            None => return Ok(s),
+        }
+    };
+    if cut == 0 {
+        Ok(s)
+    } else if cut == s.len() {
+        Ok(String::new())
+    } else if s.capacity() <= 256 {
+        s.drain(..cut);
+        Ok(s)
+    } else {
+        Ok(s[cut..].to_string())
+    }
+}
+
+fn try_fast_rem_suffix(mut s: String, longest: bool, pat: &str, quoted: bool) -> Result<String, String> {
+    if quoted {
+        if !pat.is_empty() && s.ends_with(pat) {
+            s.truncate(s.len() - pat.len());
+        }
+        return Ok(s);
+    }
+    let pb = pat.as_bytes();
+    if pb.iter().any(|&b| matches!(b, b'?' | b'[' | b'\\' | b'(')) {
+        return Err(s);
+    }
+    let Some(star) = memchr::memchr(b'*', pb) else {
+        return try_fast_rem_suffix(s, longest, pat, true);
+    };
+    if memchr::memchr(b'*', &pb[star + 1..]).is_some() {
+        return Err(s);
+    }
+    let head = &pat[..star];
+    let tail = &pat[star + 1..];
+    if !s.ends_with(tail) {
+        return Ok(s);
+    }
+    let end = s.len() - tail.len();
+    let keep = if head.is_empty() {
+        if longest {
+            return Ok(String::new());
+        }
+        end
+    } else {
+        let prefix_b = &s.as_bytes()[..end];
+        let found = match (head.as_bytes(), longest) {
+            (&[b], true) => memchr::memchr(b, prefix_b),
+            (&[b], false) => memchr::memrchr(b, prefix_b),
+            (hb, true) => memchr::memmem::find(prefix_b, hb),
+            (hb, false) => memchr::memmem::rfind(prefix_b, hb),
+        };
+        match found {
+            Some(pos) => pos,
+            None => return Ok(s),
+        }
+    };
+    s.truncate(keep);
+    Ok(s)
+}
+
+fn apply_rem_prefix_pat(s: String, pat: &Pattern, longest: bool) -> String {
+    if s.len() <= 64 {
+        let mut buf = ['\0'; 64];
+        let mut n = 0;
+        for c in s.chars() {
+            buf[n] = c;
+            n += 1;
+        }
+        match pat.match_prefix(&buf[..n], longest) {
+            Some(k) => buf[k..n].iter().collect(),
+            None => s,
+        }
+    } else {
+        let cs: Vec<char> = s.chars().collect();
+        match pat.match_prefix(&cs, longest) {
+            Some(n) => cs[n..].iter().collect(),
+            None => s,
+        }
+    }
+}
+
+fn apply_rem_suffix_pat(s: String, pat: &Pattern, longest: bool) -> String {
+    if s.len() <= 64 {
+        let mut buf = ['\0'; 64];
+        let mut n = 0;
+        for c in s.chars() {
+            buf[n] = c;
+            n += 1;
+        }
+        match pat.match_suffix(&buf[..n], longest) {
+            Some(k) => buf[..k].iter().collect(),
+            None => s,
+        }
+    } else {
+        let cs: Vec<char> = s.chars().collect();
+        match pat.match_suffix(&cs, longest) {
+            Some(n) => cs[..n].iter().collect(),
+            None => s,
+        }
+    }
+}
+
+fn word_is_pure_for_cmdsub(w: &Word) -> bool {
+    w.parts.iter().all(word_part_is_pure_for_cmdsub)
+}
+
+fn word_part_is_pure_for_cmdsub(p: &WordPart) -> bool {
+    match p {
+        WordPart::Lit(_) | WordPart::SQ(_) | WordPart::ExtQuote(..) | WordPart::Tilde(_) => true,
+        WordPart::DQ(parts) => parts.iter().all(word_part_is_pure_for_cmdsub),
+        WordPart::Param(pe) => {
+            if matches!(
+                pe.name.as_str(),
+                "BASH_SUBSHELL"
+                    | "BASHPID"
+                    | "RANDOM"
+                    | "LINENO"
+                    | "SECONDS"
+                    | "PIPESTATUS"
+                    | "_"
+                    | "BASH_COMMAND"
+                    | "FUNCNAME"
+                    | "BASH_LINENO"
+                    | "BASH_SOURCE"
+                    | "SHLVL"
+                    | "EPOCHSECONDS"
+                    | "EPOCHREALTIME"
+            ) {
+                return false;
+            }
+            if !matches!(pe.sub, Subscript::None | Subscript::At | Subscript::Star) {
+                return false;
+            }
+            match &pe.op {
+                ParamOp::Plain | ParamOp::Length | ParamOp::Keys | ParamOp::Transform(_) => true,
+                ParamOp::Default(_, w)
+                | ParamOp::Alt(_, w)
+                | ParamOp::RemPrefix(_, w)
+                | ParamOp::RemSuffix(_, w) => word_is_pure_for_cmdsub(w),
+                ParamOp::Replace(_, pat, rep) => {
+                    word_is_pure_for_cmdsub(pat) && word_is_pure_for_cmdsub(rep)
+                }
+                ParamOp::Case(_, _, opt) => opt.as_ref().is_none_or(word_is_pure_for_cmdsub),
+                _ => false,
+            }
+        }
+        WordPart::CmdSub(_) | WordPart::ProcSub(_, _) | WordPart::Arith(_) => false,
+    }
+}
+
+/// Convert an encoded shell string into a 1-byte-per-char Latin-1 string for C-locale pattern ops.
+fn shell_str_to_latin1(s: &str) -> String {
+    let raw = crate::shell::decode_raw_bytes(s);
+    let mut out = String::with_capacity(raw.len() * 2);
+    for &b in raw.iter() {
+        out.push(b as char);
+    }
+    out
+}
+
+/// Convert a 1-byte-per-char Latin-1 string back into an encoded shell string.
+fn latin1_to_shell_str(s: &str) -> String {
+    let mut raw = Vec::with_capacity(s.len());
+    for c in s.chars() {
+        raw.push(c as u8);
+    }
+    crate::shell::encode_raw_bytes(&raw)
+}
+
+/// Convert tagged pattern/replacement chars into 1-byte-per-char Latin-1 pairs for C-locale matching.
+fn tagged_to_latin1_bytes(chars: &[(char, bool)]) -> Vec<(char, bool)> {
+    let mut out = Vec::with_capacity(chars.len());
+    let mut tmp = [0u8; 4];
+    let mut i = 0usize;
+    while i < chars.len() {
+        let (c, q) = chars[i];
+        if c == crate::shell::RAW_BYTE_ESC {
+            if let Some(&(nx, nq)) = chars.get(i + 1) {
+                if (0x10FF7F..=0x10FFFF).contains(&(nx as u32)) {
+                    for &b in nx.encode_utf8(&mut tmp).as_bytes() {
+                        out.push((b as char, q || nq));
+                    }
+                    i += 2;
+                    continue;
+                }
+            }
+        }
+        let u = c as u32;
+        if (0x10FF80..=0x10FFFF).contains(&u) {
+            out.push((((u - crate::shell::RAW_BYTE_BASE) as u8) as char, q));
+        } else if c.is_ascii() {
+            out.push((c, q));
+        } else {
+            for &b in c.encode_utf8(&mut tmp).as_bytes() {
+                out.push((b as char, q));
+            }
+        }
+        i += 1;
+    }
+    out
 }

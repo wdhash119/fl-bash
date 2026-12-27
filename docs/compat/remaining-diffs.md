@@ -1,5 +1,7 @@
 # fl-bash v1.0.5 剩余差异明细与最小复现
 
+> **历史快照（已归档）**：本文记录 `v1.0.5` 发布时的剩余差异明细，其中绝大多数差异已在 `v1.0.6`–`v1.1.8` 修复，正文保留历史基线；最新现状见 [docs/compat/README.md](README.md)。
+
 > 对应基线：正式版 `v1.0.5`（提交 `4dd3510`，SHA-256 `1c960fe08ef0d73b690feba18beded6b2fa7413e94c0829d7a771bdcd09cc85b`）。
 > 参照环境：Windows x64、Git for Windows Bash `5.3.15(1)-release (x86_64-pc-cygwin)`；扩展集同时核对了 Ubuntu 24.04 GNU Bash `5.2.21`。
 > 完整机器可读记录见 [compat-edge-all-diffs.json](logs/v1.0.5/compat-edge-all-diffs.json)、[conformance-win.json](logs/v1.0.5/conformance-win.json)、[winsuite-win.json](logs/v1.0.5/winsuite-win.json)。

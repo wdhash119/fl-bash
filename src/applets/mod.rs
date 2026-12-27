@@ -25,7 +25,7 @@ pub mod text_ops;
 pub mod xargs;
 pub mod zip_ops;
 
-const BUILTIN_APPLETS: &str = "awk base64 basename bc cat chgrp chmod chown cmp column comm cp cut cygpath date df diff dirname dos2unix du egrep env expr fgrep file find fold free gawk grep gunzip gzip head hexdump hostname iconv install join jq ln ls lsof md5sum mkdir mktemp mv nc netstat nl nproc od paste patch pgrep pkill printenv ps readlink realpath rev rm rmdir sed seq sha256sum shuf sleep sort split stat strings tac tail tee timeout touch tr tree uname uniq unix2dos unzip uptime wc whoami xargs xxd yes zcat zip";
+const BUILTIN_APPLETS: &str = "awk base64 basename bc cat chgrp chmod chown cmp column comm cp cut cygpath date df diff dirname dos2unix du egrep env expand expr fgrep file find fold free gawk grep gunzip gzip head hexdump hostname iconv install join jq ln ls lsof md5sum mkdir mktemp mv nc netstat nl nproc od paste patch pgrep pkill printenv ps readlink realpath rev rm rmdir sed seq sha256sum shuf sleep sort split stat strings tac tail tee timeout touch tr tree uname uniq unix2dos unzip uptime wc whoami xargs xxd yes zcat zip";
 
 /// An applet that needs nothing but the argv, the working directory and the output handles.
 pub(crate) type StatelessFn = fn(&[String], &crate::shell::Io, &std::path::Path) -> i32;
@@ -36,7 +36,6 @@ pub(crate) type StatelessFn = fn(&[String], &crate::shell::Io, &std::path::Path)
 pub(crate) const STATELESS_APPLETS: &[(&str, StatelessFn)] = &[
     // File metadata utilities
     ("stat", fs_meta::stat),
-    ("readlink", fs_meta::readlink),
     ("chmod", fs_meta::chmod),
     ("chown", fs_meta::chown),
     ("chgrp", fs_meta::chgrp),
@@ -87,9 +86,9 @@ pub fn has(name: &str) -> bool {
     stateless(name).is_some() || matches!(
         name,
         "awk" | "base64" | "basename" | "cat" | "cmp" | "comm" | "cp" | "cut" | "cygpath" | "date"
-            | "diff" | "dirname" | "du" | "egrep" | "env" | "expr" | "fgrep" | "find" | "fold"
+            | "diff" | "dirname" | "du" | "egrep" | "env" | "expand" | "expr" | "fgrep" | "find" | "fold"
             | "gawk" | "grep" | "head" | "join" | "jq" | "ln" | "ls" | "md5sum" | "mkdir"
-            | "mktemp" | "mv" | "nl" | "nproc" | "od" | "paste" | "printenv" | "realpath" | "rm"
+            | "mktemp" | "mv" | "nl" | "nproc" | "od" | "paste" | "printenv" | "readlink" | "realpath" | "rm"
             | "rmdir" | "sed" | "seq" | "sha256sum" | "shuf" | "sleep" | "sort" | "split" | "tac"
             | "tail" | "tee" | "timeout" | "touch" | "tr" | "uname" | "uniq" | "wc" | "whoami"
             | "xargs" | "yes"
@@ -225,14 +224,30 @@ pub fn env_applet_ctx(name: &str) -> Option<String> {
         text::uniq_locale_ctx(env_locale_cat("LC_CTYPE").as_deref())
     } else if name == "seq" {
         if text::is_comma_decimal_locale(env_locale_cat("LC_NUMERIC").as_deref()) { Some(",".to_string()) } else { None }
+    } else if name == "sort" {
+        text::sort_numeric_ctx(env_locale_cat("LC_NUMERIC").as_deref())
     } else if name == "comm" {
         match env_locale_cat("LC_COLLATE").as_deref() {
             None | Some("C") | Some("POSIX") | Some("C.UTF-8") | Some("C.utf8") => None,
             Some(s) => Some(s.to_string()),
         }
-    } else if matches!(name, "sed" | "find" | "expr" | "cut" | "nl") && text::is_c_locale_env() {
+    } else if name == "find" {
+        let c = text::is_c_locale_env();
+        let tz = std::env::var("TZ").ok();
+        match (c, tz) {
+            (false, None) => None,
+            (c, tz) => Some(format!("{}\0{}", if c { "C" } else { "" }, tz.unwrap_or_default())),
+        }
+    } else if matches!(name, "sed" | "expr" | "cut" | "nl" | "expand" | "join" | "cmp") && text::is_c_locale_env() {
         Some("C".to_string())
-    } else if matches!(name, "ls" | "basename" | "dirname") && std::env::var_os("POSIXLY_CORRECT").is_some() {
+    } else if name == "ls" {
+        let p = std::env::var_os("POSIXLY_CORRECT").is_some();
+        let tz = std::env::var("TZ").ok();
+        match (p, tz) {
+            (false, None) => None,
+            (p, tz) => Some(format!("{}\0{}", if p { "P" } else { "" }, tz.unwrap_or_default())),
+        }
+    } else if matches!(name, "basename" | "dirname") && std::env::var_os("POSIXLY_CORRECT").is_some() {
         Some("P".to_string())
     } else if name == "nproc" {
         let num = std::env::var("OMP_NUM_THREADS").unwrap_or_default();
@@ -254,6 +269,7 @@ pub fn run(args: Vec<String>) -> i32 {
     }
     let rest = &args[1..];
     match name {
+        "sed" => sed::run_with_locale(rest.to_vec(), &io, cwd, tz.as_deref() == Some("C")),
         "awk" | "gawk" => awk::main(rest.to_vec()),
         "find" => find::main(rest.to_vec()),
         "xargs" => xargs::main(rest.to_vec()),

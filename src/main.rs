@@ -3,6 +3,7 @@ mod applets;
 mod arith;
 mod ast;
 mod builtins;
+mod check;
 mod expand;
 mod fast;
 mod jobs;
@@ -36,18 +37,27 @@ options:
   -o OPTION          set -o OPTION (e.g. pipefail)
   --timeout SECS     kill the whole process tree after SECS seconds, exit 124
   --serve            start FSH2 multiplexed binary-framed server on stdin/stdout
+  --check=read-only  statically verify script is read-only without executing (0=safe, 1=denied, 2=error)
+  --inspect          statically inspect script AST and print JSON summary without executing
+  --json             emit JSON output for --check=read-only
   --applets          list built-in commands (coreutils/grep/sed/find/xargs)
   --version          print version
 ";
 
 fn main() {
-    let mut args = std::env::args();
+    proc::hide_own_console_if_noninteractive();
+    let applet = std::env::var_os("FLASH_SH_APPLET").is_some();
+    let inherited_encoded = applet || std::env::var_os("FLASH_SH_ENCODED").is_some();
+    let inherited_extra_fds = std::env::var("FLASH_SH_EXTRA_FDS").ok();
+    std::env::remove_var("FLASH_SH_ENCODED");
+    std::env::remove_var("FLASH_SH_EXTRA_FDS");
+    let mut args = std::env::args_os().map(|os| shell::encode_os_str(&os, inherited_encoded));
     let argv0 = args.next().unwrap_or_default();
     let base = argv0.rsplit(['/', '\\']).next().unwrap_or("").trim_end_matches(".exe");
     // Multi-call mode: FLASH_SH_APPLET passes the name as the first argument.
-    let applet = std::env::var_os("FLASH_SH_APPLET").is_some();
     if applet || (base != "flash-sh" && applets::has(base)) {
         std::env::remove_var("FLASH_SH_APPLET");
+        shell::INHERITED_ENCODED.store(inherited_encoded, std::sync::atomic::Ordering::Relaxed);
         proc::applet_init();
         let mut argv: Vec<_> = args.collect();
         if !applet {
@@ -68,12 +78,16 @@ fn main() {
     if arg.as_deref() == Some("--serve") && args.len() == 0 {
         serve::run_serve();
     }
+    shell::INHERITED_ENCODED.store(inherited_encoded, std::sync::atomic::Ordering::Relaxed);
     proc::init();
-    let io = Io::from_std();
+    let mut io = Io::from_std();
+    io.adopt_inherited_extra_fds(inherited_extra_fds.as_deref());
     let mut sh = Shell::new("flash-sh", vec![]);
     let mut from_stdin = false;
     let mut command = false;
     let mut timeout = None;
+    let mut check_mode: Option<check::CheckMode> = None;
+    let mut json_out = false;
     while let Some(a) = &arg {
         match a.as_str() {
             "--timeout" => {
@@ -83,6 +97,44 @@ fn main() {
                     std::process::exit(2);
                 };
                 timeout = Some(t);
+            }
+            "--check" => {
+                let Some(m) = args.next() else {
+                    eprintln!("flash-sh: --check requires a mode (supported: read-only)");
+                    std::process::exit(2);
+                };
+                match m.as_str() {
+                    "read-only" => check_mode = Some(check::CheckMode::ReadOnly),
+                    "workspace-write" => {
+                        eprintln!("flash-sh: --check=workspace-write is not supported; flash-sh is not an OS sandbox (enforce workspace-write via OS confinement)");
+                        std::process::exit(2);
+                    }
+                    other => {
+                        eprintln!("flash-sh: --check: unsupported mode '{}' (supported: read-only)", other);
+                        std::process::exit(2);
+                    }
+                }
+            }
+            s if s.starts_with("--check=") => {
+                let m = &s["--check=".len()..];
+                match m {
+                    "read-only" => check_mode = Some(check::CheckMode::ReadOnly),
+                    "workspace-write" => {
+                        eprintln!("flash-sh: --check=workspace-write is not supported; flash-sh is not an OS sandbox (enforce workspace-write via OS confinement)");
+                        std::process::exit(2);
+                    }
+                    other => {
+                        eprintln!("flash-sh: --check: unsupported mode '{}' (supported: read-only)", other);
+                        std::process::exit(2);
+                    }
+                }
+            }
+            "--inspect" => {
+                check_mode = Some(check::CheckMode::Inspect);
+                json_out = true;
+            }
+            "--json" => {
+                json_out = true;
             }
             "--version" => {
                 println!("flash-sh {} (bash-compatible subset)", env!("CARGO_PKG_VERSION"));
@@ -108,6 +160,9 @@ fn main() {
                     match c {
                         'c' => command = true,
                         's' => from_stdin = true,
+                        // Invocation-only flags that Bash accepts in clusters (`-lc`, `-ic`).
+                        // flash-sh is non-interactive and ignores login/interactive semantics.
+                        'l' | 'i' => {}
                         'o' | 'O' => {
                             let Some(name) = args.next() else {
                                 eprintln!("flash-sh: -{}: option requires an argument", c);
@@ -137,6 +192,46 @@ fn main() {
         arg = args.next();
     }
     if let Some(t) = timeout { proc::start_timeout(t); }
+    if json_out && check_mode.is_none() {
+        eprintln!("flash-sh: --json requires --check or --inspect");
+        std::process::exit(2);
+    }
+    if let Some(cmode) = check_mode {
+        let src = if command {
+            let Some(src) = arg else {
+                eprintln!("flash-sh: -c: option requires an argument");
+                std::process::exit(2);
+            };
+            src
+        } else if from_stdin || arg.is_none() {
+            use std::io::Read;
+            let mut buf = Vec::new();
+            if let Err(e) = std::io::stdin().read_to_end(&mut buf) {
+                eprintln!("flash-sh: stdin: {}", shell::io_err_text(&e));
+                std::process::exit(2);
+            }
+            shell::encode_raw_vec(buf)
+        } else {
+            let script_arg = arg.unwrap();
+            match std::fs::read(path::resolve(&sh.cwd, &script_arg)) {
+                Ok(b) => shell::encode_raw_vec(b),
+                Err(e) => {
+                    eprintln!("flash-sh: {}: {}", script_arg, shell::io_err_text(&e));
+                    std::process::exit(2);
+                }
+            }
+        };
+        let src = src.strip_prefix('\u{feff}').unwrap_or(&src);
+        let (rep, code) = check::analyze(src, cmode);
+        if json_out {
+            println!("{}", rep.to_json());
+        } else if !rep.safe {
+            for r in &rep.reasons {
+                eprintln!("flash-sh: check({}): {}", rep.mode, r);
+            }
+        }
+        std::process::exit(code);
+    }
     let mut file_top = false;
     let src = if command {
         let Some(src) = arg else {
@@ -147,13 +242,11 @@ fn main() {
         sh.rare.get_or_insert_with(Default::default).exec_string = Some(src.clone());
         src
     } else if from_stdin || arg.is_none() {
-        use std::io::Read;
         shell::SCRIPT_FILE.store(true, std::sync::atomic::Ordering::Relaxed);
-        file_top = true;
+        sh.rare.get_or_insert_with(Default::default).from_stdin = true;
         sh.pos.extend(arg);
-        let mut b = vec![];
-        let _ = std::io::stdin().read_to_end(&mut b);
-        String::from_utf8_lossy(&b).into_owned()
+        sh.pos.extend(args);
+        execute_stdin(sh, &mut io);
     } else {
         shell::SCRIPT_FILE.store(true, std::sync::atomic::Ordering::Relaxed);
         file_top = true;
@@ -164,7 +257,7 @@ fn main() {
             call_line: 0,
         });
         match std::fs::read(path::resolve(&sh.cwd, &sh.arg0)) {
-            Ok(b) => String::from_utf8_lossy(&b).into_owned(),
+            Ok(b) => shell::encode_raw_vec(b),
             Err(e) => {
                 eprintln!("flash-sh: {}: {}", sh.arg0, shell::io_err_text(&e));
                 std::process::exit(127);
@@ -172,40 +265,54 @@ fn main() {
         }
     };
     sh.pos.extend(args);
-    execute(sh, &src, &io, file_top);
+    execute(sh, &src, &mut io, file_top);
 }
 
-fn execute(mut sh: Shell, src: &str, io: &Io, file_top: bool) -> ! {
-    shell::TOP_IO.with(|t| *t.borrow_mut() = Some(io.clone()));
+fn run_bash_env(sh: &mut Shell, io: &mut Io) {
     if !sh.opts.posix && !sh.opts.noexec {
         if let Some(env_path) = sh.get_str("BASH_ENV").filter(|s| !s.is_empty()) {
             let p = path::resolve(&sh.cwd, &env_path);
             if let Ok(b) = std::fs::read(&p) {
-                let env_src = String::from_utf8_lossy(&b);
+                let env_src = shell::encode_raw_vec(b);
                 let env_src = env_src.strip_prefix('\u{feff}').unwrap_or(&env_src);
                 if let Err(Flow::Exit(s)) = sh.run_source_mode(env_src, io, true) {
-                    sh.status = s;
-                    let code = sh.run_exit_trap(io).unwrap_or(s);
-                    shell::flush_out();
-                    shell::flush_procsubs();
-                    std::process::exit(code);
+                    finish_execute(sh, io, s);
                 }
             }
         }
     }
-    let src = src.strip_prefix('\u{feff}').unwrap_or(src);
-    let code = match sh.run_source_mode(src, io, file_top) {
-        Ok(s) => s,
-        Err(Flow::Exit(s)) | Err(Flow::Return(s)) | Err(Flow::CmdAbort(s)) | Err(Flow::IntArith(s)) => s,
-        Err(_) => sh.status,
-    };
+}
+
+fn finish_execute(sh: &mut Shell, io: &mut Io, code: i32) -> ! {
     sh.status = code;
     let code = sh.run_exit_trap(io).unwrap_or(code);
     shell::flush_out();
+    sh.finish_procsub_jobs(io);
     shell::flush_procsubs();
     use std::io::Write;
     let _ = std::io::stdout().flush();
     std::process::exit(code);
+}
+
+fn execute_stdin(mut sh: Shell, io: &mut Io) -> ! {
+    run_bash_env(&mut sh, io);
+    let code = match sh.run_stdin_stream(io) {
+        Ok(s) => s,
+        Err(Flow::Exit(s)) | Err(Flow::Return(s)) | Err(Flow::CmdAbort(s)) | Err(Flow::ArithAbort(s)) | Err(Flow::IntArith(s)) => s,
+        Err(_) => sh.status,
+    };
+    finish_execute(&mut sh, io, code);
+}
+
+fn execute(mut sh: Shell, src: &str, io: &mut Io, file_top: bool) -> ! {
+    run_bash_env(&mut sh, io);
+    let src = src.strip_prefix('\u{feff}').unwrap_or(src);
+    let code = match sh.run_source_mode(src, io, file_top) {
+        Ok(s) => s,
+        Err(Flow::Exit(s)) | Err(Flow::Return(s)) | Err(Flow::CmdAbort(s)) | Err(Flow::ArithAbort(s)) | Err(Flow::IntArith(s)) => s,
+        Err(_) => sh.status,
+    };
+    finish_execute(&mut sh, io, code);
 }
 
 /// One-shot pre-warmed standby worker (`flash-sh --standby`):
@@ -273,7 +380,7 @@ fn run_standby() -> ! {
         r.read_exact(&mut b).ok()?;
         Some(u64::from_le_bytes(b))
     };
-    let read_str = |r: &mut std::io::StdinLock, max_len: usize, budget: &mut usize, extra_budget: Option<&mut usize>| -> Option<String> {
+    let read_bytes = |r: &mut std::io::StdinLock, max_len: usize, budget: &mut usize, extra_budget: Option<&mut usize>| -> Option<Vec<u8>> {
         let n = read_u32(r)? as usize;
         if n > max_len || n > *budget {
             return None;
@@ -292,12 +399,17 @@ fn run_standby() -> ! {
         if buf.len() != n {
             return None;
         }
+        Some(buf)
+    };
+    let read_str = |r: &mut std::io::StdinLock, max_len: usize, budget: &mut usize, extra_budget: Option<&mut usize>| -> Option<String> {
+        let buf = read_bytes(r, max_len, budget, extra_budget)?;
         Some(String::from_utf8_lossy(&buf).into_owned())
     };
 
     let Some(timeout_ms) = read_u64(&mut stdin) else { std::process::exit(2); };
     let Some(cwd) = read_str(&mut stdin, 64 * 1024, &mut frame_rem, None) else { std::process::exit(2); };
-    let Some(cmd) = read_str(&mut stdin, 64 * 1024 * 1024, &mut frame_rem, None) else { std::process::exit(2); };
+    let Some(cmd_buf) = read_bytes(&mut stdin, 64 * 1024 * 1024, &mut frame_rem, None) else { std::process::exit(2); };
+    let cmd = shell::encode_raw_vec(cmd_buf);
     let Some(env_count) = read_u32(&mut stdin) else { std::process::exit(2); };
     if env_count > 65536 {
         std::process::exit(2);
@@ -306,12 +418,12 @@ fn run_standby() -> ! {
     for _ in 0..env_count {
         let Some(k) = read_str(&mut stdin, 64 * 1024, &mut frame_rem, Some(&mut env_rem)) else { std::process::exit(2); };
         let Some(v) = read_str(&mut stdin, 1024 * 1024, &mut frame_rem, Some(&mut env_rem)) else { std::process::exit(2); };
-        let is_applet_var = if path::IS_WIN {
-            k.eq_ignore_ascii_case("FLASH_SH_APPLET")
+        let is_internal_var = if path::IS_WIN {
+            k.eq_ignore_ascii_case("FLASH_SH_APPLET") || k.eq_ignore_ascii_case("FLASH_SH_ENCODED")
         } else {
-            k == "FLASH_SH_APPLET"
+            k == "FLASH_SH_APPLET" || k == "FLASH_SH_ENCODED"
         };
-        if !is_applet_var {
+        if !is_internal_var {
             env_pairs.push((k, v));
         }
     }
@@ -342,6 +454,9 @@ fn run_standby() -> ! {
         }
     }
     std::env::remove_var("FLASH_SH_APPLET");
+    std::env::remove_var("FLASH_SH_ENCODED");
+    std::env::remove_var("FLASH_SH_EXTRA_FDS");
+    shell::INHERITED_ENCODED.store(false, std::sync::atomic::Ordering::Relaxed);
 
     if !cwd.is_empty() {
         let native_cwd = path::to_native(&cwd);
@@ -362,5 +477,5 @@ fn run_standby() -> ! {
 
     let mut sh = Shell::new("flash-sh", vec![]);
     sh.rare.get_or_insert_with(Default::default).exec_string = Some(cmd.clone());
-    execute(sh, &cmd, &io, false);
+    execute(sh, &cmd, &mut io, false);
 }

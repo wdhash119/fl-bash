@@ -1,5 +1,7 @@
 # 下游反馈 61 项兼容问题核对与修复记录（基线 `0e52f2f`）
 
+> **历史快照（已归档）**：本文记录 `0e52f2f`（`v1.0.5` → `v1.0.6` 阶段）下游反馈核对与修复基线，正文保留历史数据；最新现状见 [docs/compat/README.md](README.md)。
+
 > **来源基线**：`main @ 0e52f2f`（Linux x86_64 下游反馈，参照 GNU Bash 5.2.37 / 5.3.0、GNU coreutils 9.7、GNU gawk 5.2.1、GNU sed 4.9、jq 1.7 / 1.7.1）。
 > **修复状态（`main`，未发布）**：61 项中已修复 **58 项**（含全部 P0、P1 与可行 P2/P3），明确保留/跳过 **3 项**；新增回归断言见 [compat_regressions.rs](../../tests/compat_regressions.rs)（`downstream_feedback_regressions`），10 套定向边界用例与 `jq` 24 项定向集见 [tests/compat-edge/README.md](../../tests/compat-edge/README.md) 与 [tests/jq/edge.md](../../tests/jq/edge.md)。
 

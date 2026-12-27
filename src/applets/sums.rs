@@ -66,6 +66,10 @@ fn digest(algo: Algo, r: &mut dyn Read) -> std::io::Result<String> {
     }
 }
 
+fn is_dev_stdin(p: &str) -> bool {
+    matches!(p, "-" | "/dev/stdin" | "/dev/fd/0")
+}
+
 struct Ctx<'a> {
     io: &'a Io,
     cwd: PathBuf,
@@ -78,7 +82,7 @@ impl Ctx<'_> {
         self.io.errf(format_args!("{}: {}\n", self.algo.name(), args));
     }
     fn hash_operand_kind(&self, name: &str) -> Result<String, (bool, String)> {
-        if name == "-" {
+        if is_dev_stdin(name) {
             return match self.io.fds[0].as_deref() {
                 Some(f) => {
                     let mut f = f;
@@ -267,7 +271,7 @@ pub fn run(algo: Algo, args: Vec<String>, io: &Io, cwd: PathBuf) -> i32 {
     let mut overall_fail = false;
     for list in &files {
         let mut text = String::new();
-        let r = if list == "-" {
+        let r = if is_dev_stdin(list) {
             match io.fds[0].as_deref() {
                 Some(f) => {
                     let mut f = f;
@@ -292,9 +296,9 @@ pub fn run(algo: Algo, args: Vec<String>, io: &Io, cwd: PathBuf) -> i32 {
             if trimmed.is_empty() || trimmed.starts_with('#') {
                 continue;
             }
-            let (escaped, rest) = match line.strip_prefix('\\') {
+            let (escaped, rest) = match trimmed.strip_prefix('\\') {
                 Some(r) => (true, r),
-                None => (false, line),
+                None => (false, trimmed),
             };
             let parsed: Option<(String, &str)> = if let Some(after) = rest.strip_prefix(&tag_prefix) {
                 after.rsplit_once(") = ").and_then(|(raw_name, hex_part)| {

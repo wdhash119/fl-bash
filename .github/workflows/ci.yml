@@ -123,6 +123,17 @@ jobs:
             exit 1
           }
 
+      - name: Windows job control & process-tree tests (35 cases)
+        env:
+          PYTHONUTF8: "1"
+        run: |
+          python tests\windows\job_control.py target\release\flash-sh.exe -v 2>&1 | Out-Host
+          if ($LASTEXITCODE -ne 0) {
+            Write-Error "Windows job control tests failed (exit $LASTEXITCODE)"
+            exit 1
+          }
+          "- Windows job control tests: **35/35 passed**" >> $env:GITHUB_STEP_SUMMARY
+
       - name: Conformance vs Git Bash (informational)
         continue-on-error: true
         run: |

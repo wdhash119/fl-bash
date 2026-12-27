@@ -23,33 +23,14 @@ fn parse_duration(s: &str) -> Option<f64> {
 }
 
 fn parse_signal(s: &str) -> Option<i32> {
-    let u = s.trim_start_matches("SIG").to_ascii_uppercase();
-    Some(match u.as_str() {
-        "HUP" => 1,
-        "INT" => 2,
-        "QUIT" => 3,
-        "KILL" => 9,
-        "USR1" => 10,
-        "USR2" => 12,
-        "TERM" => 15,
-        _ => {
-            let n: i32 = u.parse().ok()?;
-            if (0..=64).contains(&n) { n } else { return None }
-        }
-    })
+    if s.eq_ignore_ascii_case("EXIT") || s.eq_ignore_ascii_case("SIGEXIT") {
+        return None;
+    }
+    crate::jobs::sig_num(s)
 }
 
 fn signal_name(sig: i32) -> String {
-    match sig {
-        1 => "HUP".into(),
-        2 => "INT".into(),
-        3 => "QUIT".into(),
-        9 => "KILL".into(),
-        10 => "USR1".into(),
-        12 => "USR2".into(),
-        15 => "TERM".into(),
-        n => n.to_string(),
-    }
+    crate::jobs::sig_name(sig).map(str::to_string).unwrap_or_else(|| sig.to_string())
 }
 
 pub fn run(sh: &mut Shell, argv: &[String], temps: &[(String, String)], io: &Io) -> i32 {
@@ -68,55 +49,94 @@ pub fn run(sh: &mut Shell, argv: &[String], temps: &[(String, String)], io: &Io)
         if !a.starts_with('-') || a == "-" {
             break;
         }
-        let (k, inline) = match a.split_once('=') {
-            Some((k, v)) if a.starts_with("--") => (k, Some(v.to_string())),
-            _ => (a, None),
-        };
-        let value = |i: &mut usize, short_rest: &str| -> Option<String> {
-            if let Some(v) = &inline {
-                return Some(v.clone());
-            }
-            if !short_rest.is_empty() {
-                return Some(short_rest.to_string());
-            }
-            *i += 1;
-            argv.get(*i).cloned()
-        };
-        match k {
-            "--preserve-status" => preserve = true,
-            "-v" | "--verbose" => verbose = true,
-            "--foreground" => {}
-            "-s" | "--signal" => match value(&mut i, "").as_deref().and_then(parse_signal) {
-                Some(s) => sig = s,
-                None => {
-                    err("invalid signal");
-                    return 125;
+        if a.starts_with("--") {
+            if a == "--preserve-status" {
+                preserve = true;
+            } else if a == "--verbose" {
+                verbose = true;
+            } else if a == "--foreground" {
+            } else if a == "--signal" {
+                i += 1;
+                match argv.get(i).and_then(|v| parse_signal(v)) {
+                    Some(s) => sig = s,
+                    None => {
+                        err("invalid signal");
+                        return 125;
+                    }
                 }
-            },
-            "-k" | "--kill-after" => match value(&mut i, "").as_deref().and_then(parse_duration) {
-                Some(d) => kill_after = Some(d),
-                None => {
-                    err("invalid time interval");
-                    return 125;
+            } else if let Some(v) = a.strip_prefix("--signal=") {
+                match parse_signal(v) {
+                    Some(s) => sig = s,
+                    None => {
+                        err("invalid signal");
+                        return 125;
+                    }
                 }
-            },
-            _ if k.starts_with("-s") && k.len() > 2 => match parse_signal(&k[2..]) {
-                Some(s) => sig = s,
-                None => {
-                    err("invalid signal");
-                    return 125;
+            } else if a == "--kill-after" {
+                i += 1;
+                match argv.get(i).and_then(|v| parse_duration(v)) {
+                    Some(d) => kill_after = Some(d),
+                    None => {
+                        err("invalid time interval");
+                        return 125;
+                    }
                 }
-            },
-            _ if k.starts_with("-k") && k.len() > 2 => match parse_duration(&k[2..]) {
-                Some(d) => kill_after = Some(d),
-                None => {
-                    err("invalid time interval");
-                    return 125;
+            } else if let Some(v) = a.strip_prefix("--kill-after=") {
+                match parse_duration(v) {
+                    Some(d) => kill_after = Some(d),
+                    None => {
+                        err("invalid time interval");
+                        return 125;
+                    }
                 }
-            },
-            _ => {
+            } else {
                 err(&format!("unrecognized option '{}'", a));
                 return 125;
+            }
+        } else {
+            let mut chars = a[1..].chars();
+            while let Some(c) = chars.next() {
+                match c {
+                    'v' => verbose = true,
+                    's' => {
+                        let rest = chars.as_str();
+                        let val = if !rest.is_empty() {
+                            Some(rest)
+                        } else {
+                            i += 1;
+                            argv.get(i).map(String::as_str)
+                        };
+                        match val.and_then(parse_signal) {
+                            Some(s) => sig = s,
+                            None => {
+                                err("invalid signal");
+                                return 125;
+                            }
+                        }
+                        break;
+                    }
+                    'k' => {
+                        let rest = chars.as_str();
+                        let val = if !rest.is_empty() {
+                            Some(rest)
+                        } else {
+                            i += 1;
+                            argv.get(i).map(String::as_str)
+                        };
+                        match val.and_then(parse_duration) {
+                            Some(d) => kill_after = Some(d),
+                            None => {
+                                err("invalid time interval");
+                                return 125;
+                            }
+                        }
+                        break;
+                    }
+                    _ => {
+                        err(&format!("invalid option -- '{}'", c));
+                        return 125;
+                    }
+                }
             }
         }
         i += 1;
@@ -158,7 +178,7 @@ pub fn run(sh: &mut Shell, argv: &[String], temps: &[(String, String)], io: &Io)
         use std::os::unix::process::CommandExt;
         cmd.process_group(0);
     }
-    let mut child = match crate::shell::spawn_with_io(&mut cmd, io) {
+    let mut child = match crate::shell::spawn_with_io(&mut cmd, io, crate::proc::CommandKind::Timeout) {
         Ok(c) => c,
         Err(e) => {
             err(&format!("failed to run command '{}': {}", cmd_argv[0], crate::shell::io_err_text(&e)));
@@ -166,7 +186,6 @@ pub fn run(sh: &mut Shell, argv: &[String], temps: &[(String, String)], io: &Io)
         }
     };
     drop(cmd);
-    let tree = Tree::attach(&child);
     let start = Instant::now();
     let deadline = crate::proc::safe_duration(dur).and_then(|d| start.checked_add(d));
     let mut timed_out = false;
@@ -188,7 +207,7 @@ pub fn run(sh: &mut Shell, argv: &[String], temps: &[(String, String)], io: &Io)
             if sig == 9 {
                 killed_with_sig9 = true;
             }
-            tree.signal(sig, child.id());
+            crate::proc::signal(&child, sig);
             kill_deadline = kill_after.and_then(|k| crate::proc::safe_duration(k).and_then(|d| now.checked_add(d)));
         }
         if let Some(kd) = kill_deadline {
@@ -197,7 +216,7 @@ pub fn run(sh: &mut Shell, argv: &[String], temps: &[(String, String)], io: &Io)
                     io.err(&format!("timeout: sending signal KILL to command '{}'\n", cmd_name));
                 }
                 killed_with_sig9 = true;
-                tree.signal(9, child.id());
+                crate::proc::signal(&child, 9);
                 kill_deadline = None;
             }
         }
@@ -209,75 +228,5 @@ pub fn run(sh: &mut Shell, argv: &[String], temps: &[(String, String)], io: &Io)
         if killed_with_sig9 { 137 } else { 124 }
     } else {
         status
-    }
-}
-
-/// The child's process tree.
-struct Tree {
-    #[cfg(windows)]
-    job: isize,
-}
-
-impl Tree {
-    #[cfg(windows)]
-    fn attach(child: &std::process::Child) -> Tree {
-        use std::os::windows::io::AsRawHandle;
-        use windows_sys::Win32::Foundation::CloseHandle;
-        use windows_sys::Win32::System::JobObjects::{AssignProcessToJobObject, CreateJobObjectW};
-        unsafe {
-            let job = CreateJobObjectW(std::ptr::null(), std::ptr::null());
-            if !job.is_null() {
-                if AssignProcessToJobObject(job, child.as_raw_handle() as _) != 0 {
-                    return Tree { job: job as isize };
-                }
-                CloseHandle(job);
-            }
-            Tree { job: 0 }
-        }
-    }
-    #[cfg(not(windows))]
-    fn attach(_child: &std::process::Child) -> Tree {
-        Tree {}
-    }
-
-    fn signal(&self, sig: i32, pid: u32) {
-        if sig == 0 || !(1..=64).contains(&sig) {
-            return;
-        }
-        #[cfg(windows)]
-        unsafe {
-            use windows_sys::Win32::Foundation::CloseHandle;
-            use windows_sys::Win32::System::JobObjects::TerminateJobObject;
-            use windows_sys::Win32::System::Threading::{OpenProcess, TerminateProcess, PROCESS_TERMINATE};
-            if self.job != 0 {
-                TerminateJobObject(self.job as _, 128 + sig as u32);
-            } else if pid != 0 {
-                let h = OpenProcess(PROCESS_TERMINATE, 0, pid);
-                if !h.is_null() {
-                    TerminateProcess(h, 128 + sig as u32);
-                    CloseHandle(h);
-                }
-            }
-        }
-        #[cfg(unix)]
-        unsafe {
-            if pid > 1 && pid <= i32::MAX as u32 {
-                libc::kill(-(pid as i32), sig);
-            }
-            if pid > 0 && pid <= i32::MAX as u32 {
-                libc::kill(pid as i32, sig);
-            }
-        }
-    }
-}
-
-impl Drop for Tree {
-    fn drop(&mut self) {
-        #[cfg(windows)]
-        unsafe {
-            if self.job != 0 {
-                windows_sys::Win32::Foundation::CloseHandle(self.job as _);
-            }
-        }
     }
 }

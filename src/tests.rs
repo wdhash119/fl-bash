@@ -24,14 +24,15 @@ fn run(src: &str) -> (String, i32) {
     io.fds[2] = Some(Arc::new(ew));
     let mut sh = Shell::new("flash-sh", vec![]);
     sh.cwd = std::env::temp_dir();
-    let code = match sh.run_source(src, &io) {
+    let code = match sh.run_source(src, &mut io) {
         Ok(s) => s,
         Err(Flow::Exit(s)) | Err(Flow::Return(s)) | Err(Flow::CmdAbort(s)) | Err(Flow::IntArith(s)) => s,
         Err(_) => 0,
     };
     sh.status = code;
-    sh.run_exit_trap(&io);
+    sh.run_exit_trap(&mut io);
     crate::shell::flush_out(); // r4 output buffer holds a clone of the pipe until flushed
+    sh.finish_procsub_jobs(&mut io);
     drop(io);
     drop(sh);
     let _ = ereader.join();
@@ -248,7 +249,7 @@ fn bugfix_regressions() {
 
     // sed in-process + error handling (no panic on unknown command)
     assert_eq!(out("printf 'a/b\\nc/d\\n' | sed -E 's#([a-z])/([a-z])#\\2:\\1#g'"), "b:a\nd:c\n");
-    assert_ne!(run("echo x | sed 'v'").1, 0);
+    assert_ne!(run("echo x | sed 'j'").1, 0);
 
     // Coreutils in-process smoke tests
     assert_eq!(out("printf 'b\\na\\nb\\n' | sort | uniq -c | tr -s ' '"), " 1 a\n 2 b\n");
@@ -334,14 +335,15 @@ fn run_with_err(src: &str, cwd: &std::path::Path) -> (Vec<u8>, String, i32) {
     io.fds[2] = Some(Arc::new(ew));
     let mut sh = Shell::new("flash-sh", vec![]);
     sh.cwd = cwd.to_path_buf();
-    let code = match sh.run_source(src, &io) {
+    let code = match sh.run_source(src, &mut io) {
         Ok(s) => s,
         Err(Flow::Exit(s)) | Err(Flow::Return(s)) | Err(Flow::CmdAbort(s)) | Err(Flow::IntArith(s)) => s,
         Err(_) => 0,
     };
     sh.status = code;
-    sh.run_exit_trap(&io);
+    sh.run_exit_trap(&mut io);
     crate::shell::flush_out();
+    sh.finish_procsub_jobs(&mut io);
     drop(io);
     drop(sh);
     (reader.join().unwrap(), ereader.join().unwrap(), code)
@@ -1073,9 +1075,8 @@ fn upstream_and_downstream_compat_regressions() {
     std::fs::write(td.join("fdir/keep.txt"), "hi").unwrap();
     std::fs::write(td.join("fdir/sub/inner.txt"), "yo").unwrap();
     for pred in [
-        "-perm 644", "-user root", "-group root", "-uid 0", "-gid 0",
-        "-links 1", "-inum 1", "-fstype ext4", "-readable", "-writable",
-        "-executable", "-ls", "-fprint out.txt",
+        "-user root", "-group root", "-uid 0", "-gid 0",
+        "-links 1", "-inum 1", "-fstype ext4", "-ls", "-fprint out.txt",
     ] {
         let (_, _, rc) = run_with_err(&format!("find fdir {} -delete", pred), &td);
         assert_ne!(rc, 0, "find {} must fail instead of acting as True", pred);
@@ -1098,11 +1099,11 @@ fn upstream_and_downstream_compat_regressions() {
         io.fds[0] = Some(std::sync::Arc::new(devnull));
         io.fds[1] = Some(std::sync::Arc::new(out_f));
         io.fds[2] = Some(std::sync::Arc::new(err_f));
-        let rc = crate::applets::find::run_inproc_with_locale(
+        let rc = crate::applets::find::run_inproc_with_ctx(
             vec!["fdir".into(), "-name".into(), "keep.txt".into(), "-ok".into(), "echo".into(), "RAN".into(), "{}".into(), ";".into()],
             &io,
             td.clone(),
-            false,
+            None,
         );
         drop(io);
         assert_eq!(rc, 0);
@@ -1200,6 +1201,8 @@ fn upstream_and_downstream_compat_regressions() {
     assert_eq!(rc, 0);
     assert_eq!(String::from_utf8_lossy(&o), "'old_hard.txt' => 'old.txt'\n");
     let (_, _, rc) = run_with_err("ls --time-style=iso fdir", &td);
+    assert_eq!(rc, 0);
+    let (_, _, rc) = run_with_err("ls --time-style=bogus fdir", &td);
     assert_eq!(rc, 2);
     let (_, _, rc) = run_with_err("ls -i fdir", &td);
     assert_eq!(rc, 2);
@@ -1356,8 +1359,8 @@ fn ls_escape_quoting() {
     assert!(String::from_utf8_lossy(&o).contains("\"a b\""), "-Q after -b wins: {:?}", String::from_utf8_lossy(&o));
     let (o, _, _) = run_with_err("ls -Q -b", &td);
     assert!(String::from_utf8_lossy(&o).contains("a\\ b"), "-b after -Q wins: {:?}", String::from_utf8_lossy(&o));
-    let (o, _, _) = run_with_err("ls --quoting-style=escape", &td);
-    assert!(String::from_utf8_lossy(&o).contains("a\\ b"));
+    let (o, _, _) = run_with_err("ls --escape", &td);
+    assert!(String::from_utf8_lossy(&o).contains("a\\ b"), "--escape escapes spaces: {:?}", String::from_utf8_lossy(&o));
     let _ = std::fs::remove_dir_all(&td);
 }
 
@@ -1375,11 +1378,11 @@ fn path_conversion_opt_out_is_wired_to_child_argv() {
     assert!(default_arg.contains("Temp") || default_arg.contains(":\\"), "default converts /tmp: {}", default_arg);
     let tmp_off = sh.build_command(&argv, &[("MSYS_NO_PATHCONV".to_string(), "1".to_string())]).unwrap();
     assert_eq!(args_of(&tmp_off), "/tmp/x");
-    let io = Io::default();
-    let _ = sh.run_source("export MSYS_NO_PATHCONV=1", &io);
+    let mut io = Io::default();
+    let _ = sh.run_source("export MSYS_NO_PATHCONV=1", &mut io);
     assert_eq!(args_of(&sh.build_command(&argv, &[]).unwrap()), "/tmp/x");
-    let _ = sh.run_source("unset MSYS_NO_PATHCONV", &io);
-    let _ = sh.run_source("export MSYS2_ARG_CONV_EXCL=*", &io);
+    let _ = sh.run_source("unset MSYS_NO_PATHCONV", &mut io);
+    let _ = sh.run_source("export MSYS2_ARG_CONV_EXCL=*", &mut io);
     assert_eq!(args_of(&sh.build_command(&argv, &[]).unwrap()), "/tmp/x");
 }
 
@@ -1400,33 +1403,28 @@ fn windows_crlf_handling() {
     assert_eq!(out("x=$(printf 'hello\\r\\n'); echo ${#x}"), "5\n");
     assert_eq!(out("x=$(printf 'abc\\r\\r\\n'); echo ${#x}"), "4\n");
 
-    // mapfile -t / readarray -t strip CR before LF on Windows
+    // mapfile -t keeps CR on Windows too: byte-exact GNU semantics, same as Linux
     assert_eq!(
         out("mapfile -t arr < <(printf 'a\\r\\nb\\r\\n'); for x in \"${arr[@]}\"; do printf '[%s]' \"$x\"; done"),
-        "[a][b]"
+        "[a\r][b\r]"
     );
 
-    // sed strips trailing CR on text lines by default; -b / --binary preserves CR
-    assert_eq!(out("printf 'foo\\r\\n' | sed 's/foo$/bar/'"), "bar\n");
-    assert_eq!(out("printf 'foo\\r\\n' | sed -n '/^foo$/p'"), "foo\n");
-    assert_eq!(out("printf 'a\\r\\nb\\r\\n' | sed 's/a/A/g'"), "A\nb\n");
-    assert_eq!(out("printf 'foo\\r\\n' | sed -b 's/foo$/bar/'"), "foo\r\n");
+    // sed / awk follow GNU byte-exact semantics: \r stays part of the line
+    assert_eq!(out("printf 'foo\\r\\n' | sed 's/foo/bar/'"), "bar\r\n");
+    assert_eq!(out("printf 'foo\\r\\n' | sed 's/\\r$//'"), "foo\n");
+    assert_eq!(out("printf 'a\\r\\nb\\r\\n' | sed 's/a/A/g'"), "A\r\nb\r\n");
+    assert_eq!(out("printf 'a,b\\r\\n' | awk -F, '{printf \"[%s]\", $2}'"), "[b\r]");
+    assert_eq!(out("printf 'a\\r\\nb\\r\\n\\r\\nc\\r\\n' | awk -v RS= '{printf \"[%s]\", $0}'"), "[a\r\nb\r\n\r\nc\r]");
 
-    // awk strips trailing CR when RS is newline or paragraph mode
-    assert_eq!(out("printf 'a,b\\r\\n' | awk -F, '{printf \"[%s]\", $2}'"), "[b]");
-    assert_eq!(out("printf 'foo\\r\\n' | awk '/^foo$/{print \"ok\"}'"), "ok\n");
-    assert_eq!(out("printf 'a\\r\\nb\\r\\n\\r\\nc\\r\\n' | awk -v RS= '{printf \"[%s]\", $0}'"), "[a\nb][c]");
+    // text applets keep CR byte-exact too: cut, uniq, sort, paste, comm, join
+    assert_eq!(out("printf 'a,b\\r\\n' | cut -d, -f2"), "b\r\n");
+    assert_eq!(out("printf 'a\\r\\na\\r\\n' | uniq"), "a\r\n");
+    assert_eq!(out("printf 'b\\r\\na\\r\\n' | sort -u"), "a\r\nb\r\n");
+    assert_eq!(out("printf 'a\\r\\nb\\r\\n' | paste -sd,"), "a\r,b\r\n");
+    assert_eq!(out("comm -12 <(printf 'a\\r\\nb\\r\\n') <(printf 'a\\r\\nb\\r\\n')"), "a\r\nb\r\n");
+    assert_eq!(out("join <(printf '1 a\\r\\n') <(printf '1 b\\r\\n')"), "1 a\r b\r\n");
 
-    // text applets: cut, uniq, sort, paste, comm, join
-    assert_eq!(out("printf 'a,b\\r\\n' | cut -d, -f2"), "b\n");
-    assert_eq!(out("printf 'a\\r\\na\\n' | uniq"), "a\n");
-    assert_eq!(out("printf 'b\\r\\na\\r\\na\\n' | sort -u"), "a\nb\n");
-    assert_eq!(out("printf 'a\\r\\nb\\r\\n' | paste -sd,"), "a,b\n");
-    assert_eq!(out("comm -12 <(printf 'a\\r\\nb\\r\\n') <(printf 'a\\nb\\n')"), "a\nb\n");
-    assert_eq!(out("join <(printf '1 a\\r\\n') <(printf '1 b\\r\\n')"), "1 a b\n");
-
-    // sed -i keeps the file's dominant line ending: CRLF stays CRLF, LF stays LF,
-    // and --binary data never gets a doubled CR on write-back
+    // sed -i never rewrites line endings: CRLF input stays CRLF, LF stays LF
     let td = std::env::temp_dir().join(format!("flash-sh-sed-i-crlf-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&td);
     std::fs::create_dir_all(&td).unwrap();
@@ -1438,9 +1436,5 @@ fn windows_crlf_handling() {
     let (_, _, rc) = run_with_err("sed -i 's/foo/FOO/' l.txt", &td);
     assert_eq!(rc, 0);
     assert_eq!(std::fs::read(td.join("l.txt")).unwrap(), b"FOO\nbar\n");
-    std::fs::write(td.join("b.txt"), b"foo\r\nbar\r\n").unwrap();
-    let (_, _, rc) = run_with_err("sed -b -i 's/bar/BAZ/' b.txt", &td);
-    assert_eq!(rc, 0);
-    assert_eq!(std::fs::read(td.join("b.txt")).unwrap(), b"foo\r\nBAZ\r\n");
     let _ = std::fs::remove_dir_all(&td);
 }

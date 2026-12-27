@@ -22,22 +22,28 @@ struct PendingHeredoc {
     delim: String,
     strip_tabs: bool,
     quoted: bool,
-    slot: Arc<OnceLock<Word>>,
-    /// line the `<<` operator appeared on (for the missing-delimiter warning)
     line: usize,
+    slot: Arc<OnceLock<Word>>,
 }
 
 pub struct Parser {
     s: Vec<char>,
     pos: usize,
     pending: Vec<PendingHeredoc>,
-    /// non-fatal diagnostics collected while parsing (e.g. unterminated here-doc)
-    pub warnings: Vec<(usize, String)>,
+    warnings: Vec<(usize, String)>,
     line_memo: (usize, usize),
+    start_line: usize,
     extglob_memo: (usize, bool),
     /// inside `[[ ]]`: extglob groups are always recognised there (as in bash)
     in_cond: bool,
     depth: usize,
+    aliases: Option<rustc_hash::FxHashMap<String, String>>,
+    /// Stack of currently-expanding aliases: `(name, end_pos_in_s, trailing_blank)`.
+    active_aliases: Vec<(String, usize, bool)>,
+    /// True when parsing an incremental stdin buffer before real EOF.
+    eof_is_incomplete: bool,
+    /// True when `skip_blanks` just consumed a `\\\n` line continuation at end of buffer.
+    trailing_cont: bool,
 }
 
 const MAX_PARSE_DEPTH: usize = 256;
@@ -59,31 +65,29 @@ pub fn is_name(s: &str) -> bool {
 }
 
 pub fn parse_script(src: &str) -> PResult<Program> {
-    parse_script_collect(src).0
+    parse_script_with_warnings(src).map(|(prog, _)| prog)
 }
 
-/// Parse a whole script and also return non-fatal diagnostics: currently a here-document
-/// whose delimiter never appeared before end of input (bash prints a warning and keeps
-/// going with an empty/already-read body).
-pub fn parse_script_collect(src: &str) -> (PResult<Program>, Vec<(usize, String)>) {
+pub fn parse_script_with_warnings(src: &str) -> PResult<(Program, Vec<(usize, String)>)> {
     let mut p = Parser::new(src);
-    let r = (|| -> PResult<Program> {
-        let prog = p.parse_list(&|_| false)?;
-        p.skip_ws_nl()?;
-        if p.pos < p.s.len() {
-            return Err(p.unexpected());
-        }
-        if let Some(h) = p.pending.first() {
+    let prog = p.parse_list(&|_| false)?;
+    p.skip_ws_nl()?;
+    if p.pos < p.s.len() {
+        return Err(p.unexpected());
+    }
+    if !p.pending.is_empty() {
+        let pend = std::mem::take(&mut p.pending);
+        let warn_line = p.eof_warn_line();
+        for h in pend {
             // here-doc at end of input with no newline: body is empty
             let _ = h.slot.set(Word { parts: vec![] });
-            let msg = format!("warning: here-document at line {} delimited by end-of-file (wanted `{}')", h.line, h.delim);
-            let ln = p.line();
-            p.warnings.push((ln, msg));
+            p.warnings.push((
+                warn_line,
+                format!("warning: here-document at line {} delimited by end-of-file (wanted `{}')", h.line, h.delim),
+            ));
         }
-        Ok(prog)
-    })();
-    let warnings = std::mem::take(&mut p.warnings);
-    (r, warnings)
+    }
+    Ok((prog, p.warnings))
 }
 
 /// The subscript text of an indirect target (`${!x}` with `x='arr[SUB]'`), read as one word
@@ -99,7 +103,241 @@ pub fn parse_subscript(src: &str) -> PResult<Word> {
 
 impl Parser {
     pub fn new(src: &str) -> Parser {
-        Parser { s: src.chars().collect(), pos: 0, pending: vec![], warnings: vec![], line_memo: (0, 1), extglob_memo: (0, false), in_cond: false, depth: 0 }
+        Self::new_with_line(src, 1)
+    }
+
+    pub fn new_with_line(src: &str, start_line: usize) -> Parser {
+        Parser {
+            s: src.chars().collect(),
+            pos: 0,
+            pending: vec![],
+            warnings: vec![],
+            line_memo: (0, start_line),
+            start_line,
+            extglob_memo: (0, false),
+            in_cond: false,
+            depth: 0,
+            aliases: None,
+            active_aliases: vec![],
+            eof_is_incomplete: false,
+            trailing_cont: false,
+        }
+    }
+
+    pub fn set_aliases(&mut self, map: Option<rustc_hash::FxHashMap<String, String>>) {
+        self.aliases = map;
+    }
+
+    pub fn set_eof_is_incomplete(&mut self, v: bool) {
+        self.eof_is_incomplete = v;
+    }
+
+    pub fn take_warnings(&mut self) -> Vec<(usize, String)> {
+        std::mem::take(&mut self.warnings)
+    }
+
+    fn pop_finished_aliases(&mut self) -> bool {
+        let mut had_trailing_blank = false;
+        while let Some((_, end, tb)) = self.active_aliases.last() {
+            if self.pos >= *end {
+                let tb = *tb;
+                self.active_aliases.pop();
+                if tb {
+                    had_trailing_blank = true;
+                }
+            } else {
+                break;
+            }
+        }
+        had_trailing_blank
+    }
+
+    fn try_expand_alias_once(&mut self) -> bool {
+        if self.aliases.is_none() {
+            return false;
+        }
+        self.skip_blanks();
+        let _ = self.pop_finished_aliases();
+        let start = self.pos;
+        let mut i = start;
+        while i < self.s.len() {
+            let c = self.s[i];
+            if is_meta(c) || matches!(c, '\'' | '"' | '\\' | '$' | '`' | '=' | '/') {
+                break;
+            }
+            i += 1;
+        }
+        if i == start || (i < self.s.len() && !is_meta(self.s[i])) {
+            return false;
+        }
+        let word: String = self.s[start..i].iter().collect();
+        if self.active_aliases.len() >= 64 || self.active_aliases.iter().any(|(n, _, _)| n == &word) {
+            return false;
+        }
+        let Some(repl) = self.aliases.as_ref().and_then(|m| m.get(&word)).cloned() else {
+            return false;
+        };
+        let repl_chars: Vec<char> = repl.chars().collect();
+        let old_len = i - start;
+        let new_len = repl_chars.len();
+        let delta = new_len as isize - old_len as isize;
+        let trailing_blank = repl_chars.last().is_some_and(|c| *c == ' ' || *c == '\t');
+        self.s.splice(start..i, repl_chars);
+        for (_, end, _) in &mut self.active_aliases {
+            if *end >= start {
+                *end = (*end as isize + delta).max(0) as usize;
+            }
+        }
+        self.active_aliases.push((word, start + new_len, trailing_blank));
+        // Reset line memo if it pointed past the splice site
+        if self.line_memo.0 > start {
+            self.line_memo = (0, self.start_line);
+        }
+        true
+    }
+
+    fn expand_aliases_at_cmd(&mut self) {
+        if self.aliases.is_none() {
+            return;
+        }
+        while self.try_expand_alias_once() {}
+    }
+
+    fn flush_pending_eof(&mut self) -> PResult<()> {
+        if self.pending.is_empty() {
+            return Ok(());
+        }
+        if self.eof_is_incomplete {
+            return Err(ParseError {
+                msg: "syntax error: unexpected end of file".into(),
+                line: self.line(),
+                incomplete: true,
+            });
+        }
+        let pend = std::mem::take(&mut self.pending);
+        let warn_line = self.eof_warn_line();
+        for h in pend {
+            let _ = h.slot.set(Word { parts: vec![] });
+            self.warnings.push((
+                warn_line,
+                format!("warning: here-document at line {} delimited by end-of-file (wanted `{}')", h.line, h.delim),
+            ));
+        }
+        Ok(())
+    }
+
+    /// Parse one complete top-level logical line (all `;`/`&`-separated items up to `\n` or EOF),
+    /// matching Bash's incremental line-by-line parse-then-execute semantics.
+    pub fn parse_next_line(&mut self) -> PResult<Option<Vec<ListItem>>> {
+        self.trailing_cont = false;
+        self.skip_ws_nl()?;
+        if self.pos >= self.s.len() {
+            if self.eof_is_incomplete && self.trailing_cont {
+                return Err(ParseError {
+                    msg: "syntax error: unexpected end of file".into(),
+                    line: self.line(),
+                    incomplete: true,
+                });
+            }
+            self.flush_pending_eof()?;
+            return Ok(None);
+        }
+        let mut items = vec![];
+        loop {
+            self.skip_blanks();
+            self.expand_aliases_at_cmd();
+            self.skip_blanks();
+            match self.peek() {
+                None => {
+                    if self.eof_is_incomplete && (self.trailing_cont || !self.pending.is_empty()) {
+                        return Err(ParseError {
+                            msg: "syntax error: unexpected end of file".into(),
+                            line: self.line(),
+                            incomplete: true,
+                        });
+                    }
+                    self.flush_pending_eof()?;
+                    break;
+                }
+                Some('\n') => {
+                    self.eat_newline()?;
+                    break;
+                }
+                _ => {}
+            }
+            if self.at_list_end() {
+                return Err(self.unexpected());
+            }
+            let cmd = self.parse_and_or()?;
+            self.skip_blanks();
+            let mut background = false;
+            match self.peek() {
+                Some('&') if self.peek_op_at1() != Some('&') && self.peek_op_at1() != Some('>') => {
+                    self.pos += 1;
+                    background = true;
+                    self.skip_blanks();
+                    items.push(ListItem { cmd: Arc::new(cmd), background });
+                    if self.peek() == Some('\n') {
+                        self.eat_newline()?;
+                        break;
+                    }
+                    if self.pos >= self.s.len() {
+                        if self.eof_is_incomplete && (self.trailing_cont || !self.pending.is_empty()) {
+                            return Err(ParseError {
+                                msg: "syntax error: unexpected end of file".into(),
+                                line: self.line(),
+                                incomplete: true,
+                            });
+                        }
+                        self.flush_pending_eof()?;
+                        break;
+                    }
+                }
+                Some(';') if self.peek_op_at1() != Some(';') && self.peek_op_at1() != Some('&') => {
+                    self.pos += 1;
+                    self.skip_blanks();
+                    items.push(ListItem { cmd: Arc::new(cmd), background });
+                    if self.peek() == Some('\n') {
+                        self.eat_newline()?;
+                        break;
+                    }
+                    if self.pos >= self.s.len() {
+                        if self.eof_is_incomplete && (self.trailing_cont || !self.pending.is_empty()) {
+                            return Err(ParseError {
+                                msg: "syntax error: unexpected end of file".into(),
+                                line: self.line(),
+                                incomplete: true,
+                            });
+                        }
+                        self.flush_pending_eof()?;
+                        break;
+                    }
+                }
+                Some('\n') => {
+                    self.eat_newline()?;
+                    items.push(ListItem { cmd: Arc::new(cmd), background });
+                    break;
+                }
+                None => {
+                    if self.eof_is_incomplete && (self.trailing_cont || !self.pending.is_empty()) {
+                        return Err(ParseError {
+                            msg: "syntax error: unexpected end of file".into(),
+                            line: self.line(),
+                            incomplete: true,
+                        });
+                    }
+                    self.flush_pending_eof()?;
+                    items.push(ListItem { cmd: Arc::new(cmd), background });
+                    break;
+                }
+                _ => return Err(self.unexpected()),
+            }
+        }
+        if items.is_empty() {
+            self.parse_next_line()
+        } else {
+            Ok(Some(items))
+        }
     }
 
     fn enter_depth<T>(&mut self, f: impl FnOnce(&mut Self) -> PResult<T>) -> PResult<T> {
@@ -156,7 +394,7 @@ impl Parser {
 
     fn line(&mut self) -> usize {
         let (mp, ml) = self.line_memo;
-        let (start, mut line) = if self.pos >= mp { (mp, ml) } else { (0, 1) };
+        let (start, mut line) = if self.pos >= mp { (mp, ml) } else { (0, self.start_line) };
         for i in start..self.pos.min(self.s.len()) {
             if self.s[i] == '\n' {
                 line += 1;
@@ -164,6 +402,14 @@ impl Parser {
         }
         self.line_memo = (self.pos, line);
         line
+    }
+
+    fn eof_warn_line(&mut self) -> usize {
+        let mut ln = self.line();
+        if self.pos > 0 && self.s.get(self.pos - 1) == Some(&'\n') && ln > 1 {
+            ln -= 1;
+        }
+        ln
     }
 
     fn err<T>(&mut self, msg: &str) -> PResult<T> {
@@ -207,14 +453,57 @@ impl Parser {
         }
         true
     }
+    /// Skip `\<newline>` (and `\<CR><LF>`) line continuations starting at `i` (POSIX allows
+    /// line continuations even inside multi-character operators like `&\n&` or `|\n|`).
+    #[inline]
+    fn skip_cont_at(&self, mut i: usize) -> usize {
+        while i < self.s.len() && self.s[i] == '\\' {
+            if self.s.get(i + 1) == Some(&'\n') {
+                i += 2;
+            } else if self.s.get(i + 1) == Some(&'\r') && self.s.get(i + 2) == Some(&'\n') {
+                i += 3;
+            } else {
+                break;
+            }
+        }
+        i
+    }
+    #[inline]
+    fn peek_op_at1(&self) -> Option<char> {
+        self.s.get(self.skip_cont_at(self.pos + 1)).copied()
+    }
+    #[inline]
+    fn match_op(&self, op: &str) -> Option<usize> {
+        let mut i = self.pos;
+        for want in op.chars() {
+            if i > self.pos {
+                i = self.skip_cont_at(i);
+            }
+            if self.s.get(i) != Some(&want) {
+                return None;
+            }
+            i += 1;
+        }
+        Some(i)
+    }
 
     /// Skip spaces, tabs, line continuations and comments (not newlines).
     fn skip_blanks(&mut self) {
         loop {
             match self.peek() {
                 Some(' ') | Some('\t') | Some('\r') => self.pos += 1,
-                Some('\\') if self.peek_at(1) == Some('\n') => self.pos += 2,
-                Some('\\') if self.peek_at(1) == Some('\r') && self.peek_at(2) == Some('\n') => self.pos += 3,
+                Some('\\') if self.peek_at(1) == Some('\n') => {
+                    self.pos += 2;
+                    if self.pos >= self.s.len() {
+                        self.trailing_cont = true;
+                    }
+                }
+                Some('\\') if self.peek_at(1) == Some('\r') && self.peek_at(2) == Some('\n') => {
+                    self.pos += 3;
+                    if self.pos >= self.s.len() {
+                        self.trailing_cont = true;
+                    }
+                }
                 Some('#') => {
                     while let Some(c) = self.peek() {
                         if c == '\n' {
@@ -282,10 +571,18 @@ impl Parser {
                 body.push('\n');
             }
             if !found {
-                // bash warns on stderr when the delimiter never appears before end of input
-                let msg = format!("warning: here-document at line {} delimited by end-of-file (wanted `{}')", h.line, h.delim);
-                let ln = self.line();
-                self.warnings.push((ln, msg));
+                if self.eof_is_incomplete {
+                    return Err(ParseError {
+                        msg: "syntax error: unexpected end of file".into(),
+                        line: self.line(),
+                        incomplete: true,
+                    });
+                }
+                let warn_line = self.eof_warn_line();
+                self.warnings.push((
+                    warn_line,
+                    format!("warning: here-document at line {} delimited by end-of-file (wanted `{}')", h.line, h.delim),
+                ));
             }
             let w = if h.quoted {
                 Word { parts: vec![WordPart::SQ(body)] }
@@ -299,14 +596,76 @@ impl Parser {
         Ok(())
     }
 
+    /// Skip any `\<newline>` (or `\<cr><lf>`) line continuations at `self.pos`.
+    #[inline]
+    fn skip_bsnl(&mut self) {
+        while self.pos + 1 < self.s.len() && self.s[self.pos] == '\\' {
+            if self.s[self.pos + 1] == '\n' {
+                self.pos += 2;
+            } else if self.s[self.pos + 1] == '\r' && self.s.get(self.pos + 2) == Some(&'\n') {
+                self.pos += 3;
+            } else {
+                break;
+            }
+        }
+    }
+
+    /// If the next token is the reserved word `kw` (honoring `\<newline>` continuations and
+    /// followed by a delimiter), returns the index immediately after it.
+    fn keyword_end(&self, kw: &str) -> Option<usize> {
+        // Fast path: contiguous keyword with no backslash continuation.
+        if self.starts_with(kw) {
+            let end = self.pos + kw.len();
+            match self.s.get(end) {
+                None => return Some(end),
+                Some(&c) if is_meta(c) => return Some(end),
+                Some(&'\\') if matches!(self.s.get(end + 1), Some('\n') | Some('\r')) => {}
+                _ => return None,
+            }
+        }
+        let mut p = self.pos;
+        for kc in kw.chars() {
+            while p + 1 < self.s.len() && self.s[p] == '\\' {
+                if self.s[p + 1] == '\n' {
+                    p += 2;
+                } else if self.s[p + 1] == '\r' && self.s.get(p + 2) == Some(&'\n') {
+                    p += 3;
+                } else {
+                    break;
+                }
+            }
+            if self.s.get(p) != Some(&kc) {
+                return None;
+            }
+            p += 1;
+        }
+        while p + 1 < self.s.len() && self.s[p] == '\\' {
+            if self.s[p + 1] == '\n' {
+                p += 2;
+            } else if self.s[p + 1] == '\r' && self.s.get(p + 2) == Some(&'\n') {
+                p += 3;
+            } else {
+                break;
+            }
+        }
+        match self.s.get(p) {
+            None => Some(p),
+            Some(&c) if is_meta(c) => Some(p),
+            _ => None,
+        }
+    }
+
     /// Is the next token the reserved word `kw` (followed by a delimiter)?
     fn at_keyword(&self, kw: &str) -> bool {
-        if !self.starts_with(kw) {
-            return false;
-        }
-        match self.s.get(self.pos + kw.chars().count()) {
-            None => true,
-            Some(&c) => is_meta(c),
+        self.keyword_end(kw).is_some()
+    }
+
+    fn eat_keyword(&mut self, kw: &str) -> bool {
+        if let Some(end) = self.keyword_end(kw) {
+            self.pos = end;
+            true
+        } else {
+            false
         }
     }
 
@@ -316,8 +675,7 @@ impl Parser {
 
     fn expect_keyword(&mut self, kw: &str) -> PResult<()> {
         self.skip_ws_nl()?;
-        if self.at_keyword(kw) {
-            self.pos += kw.chars().count();
+        if self.eat_keyword(kw) {
             Ok(())
         } else {
             Err(self.unexpected())
@@ -331,38 +689,37 @@ impl Parser {
         let mut items = vec![];
         loop {
             self.skip_ws_nl()?;
+            self.expand_aliases_at_cmd();
+            self.skip_ws_nl()?;
             if self.pos >= self.s.len() || stop(self) || self.at_list_end() {
                 break;
             }
             let cmd = self.parse_and_or()?;
             self.skip_blanks();
             let mut background = false;
-            let nl_after = match self.peek() {
-                Some('&') if self.peek_at(1) != Some('&') && self.peek_at(1) != Some('>') => {
+            match self.peek() {
+                Some('&') if self.peek_op_at1() != Some('&') && self.peek_op_at1() != Some('>') => {
                     self.pos += 1;
                     background = true;
                     self.skip_blanks();
-                    matches!(self.peek(), Some('\n') | None)
                 }
-                Some(';') if self.peek_at(1) != Some(';') && self.peek_at(1) != Some('&') => {
+                Some(';') if self.peek_op_at1() != Some(';') && self.peek_op_at1() != Some('&') => {
                     self.pos += 1;
                     self.skip_blanks();
-                    matches!(self.peek(), Some('\n') | None)
                 }
                 Some('\n') => {
                     self.eat_newline()?;
-                    true
                 }
-                None => true,
+                None => {}
                 _ => {
-                    items.push(ListItem { cmd: Arc::new(cmd), background, nl_after: true });
+                    items.push(ListItem { cmd: Arc::new(cmd), background });
                     if stop(self) || self.at_list_end() {
                         break;
                     }
                     return Err(self.unexpected());
                 }
-            };
-            items.push(ListItem { cmd: Arc::new(cmd), background, nl_after });
+            }
+            items.push(ListItem { cmd: Arc::new(cmd), background });
         }
         Ok(Program { items })
     }
@@ -370,7 +727,7 @@ impl Parser {
     fn at_list_end(&self) -> bool {
         match self.peek() {
             Some(')') => true,
-            Some(';') if self.peek_at(1) == Some(';') || self.peek_at(1) == Some('&') => true,
+            Some(';') if self.peek_op_at1() == Some(';') || self.peek_op_at1() == Some('&') => true,
             _ => self.at_any_keyword(&["then", "elif", "else", "fi", "do", "done", "esac", "}"]),
         }
     }
@@ -380,15 +737,16 @@ impl Parser {
         let mut rest = vec![];
         loop {
             self.skip_blanks();
-            let op = if self.starts_with("&&") {
-                AndOrOp::And
-            } else if self.starts_with("||") {
-                AndOrOp::Or
+            let (op, end) = if let Some(end) = self.match_op("&&") {
+                (AndOrOp::And, end)
+            } else if let Some(end) = self.match_op("||") {
+                (AndOrOp::Or, end)
             } else {
                 break;
             };
-            self.pos += 2;
+            self.pos = end;
             self.skip_ws_nl()?;
+            self.expand_aliases_at_cmd();
             rest.push((op, self.parse_pipeline()?));
         }
         Ok(AndOr { first, rest })
@@ -396,35 +754,56 @@ impl Parser {
 
     fn parse_pipeline(&mut self) -> PResult<Pipeline> {
         self.skip_blanks();
+        self.expand_aliases_at_cmd();
         let mut negate = false;
         let mut time = None;
         loop {
-            if self.at_keyword("time") {
-                self.pos += 4;
+            if self.eat_keyword("time") {
                 self.skip_blanks();
                 let mut posix = false;
-                if self.starts_with("-p ") || self.starts_with("-p\t") {
-                    self.pos += 3;
+                if self.starts_with("-p")
+                    && self
+                        .peek_at(2)
+                        .is_none_or(|c| matches!(c, ' ' | '\t' | '\n' | ';' | '&' | '#' | '}'))
+                {
+                    self.pos += 2;
                     posix = true;
                 }
                 time = Some(posix || time == Some(true));
                 self.skip_blanks();
+                self.expand_aliases_at_cmd();
                 continue;
             }
-            if self.at_keyword("!") {
-                self.pos += 1;
+            if self.eat_keyword("!") {
                 negate = !negate;
                 self.skip_blanks();
+                self.expand_aliases_at_cmd();
                 continue;
             }
             break;
         }
+        if time.is_some() {
+            let bare_time = match self.peek() {
+                None | Some('\n') | Some('#') | Some(';') => true,
+                Some('&') => self.peek_op_at1() != Some('&'),
+                Some('}') => self.at_keyword("}"),
+                _ => false,
+            };
+            if bare_time {
+                return Ok(Pipeline { negate, cmds: vec![], time });
+            }
+        }
         let mut cmds = vec![Arc::new(self.parse_command()?)];
         loop {
             self.skip_blanks();
-            if self.peek() == Some('|') && self.peek_at(1) != Some('|') {
-                let both = self.peek_at(1) == Some('&');
-                self.pos += if both { 2 } else { 1 };
+            if self.peek() == Some('|') && self.peek_op_at1() != Some('|') {
+                let both = if let Some(end) = self.match_op("|&") {
+                    self.pos = end;
+                    true
+                } else {
+                    self.pos += 1;
+                    false
+                };
                 if both {
                     // |& == 2>&1 |
                     let last = Arc::get_mut(cmds.last_mut().unwrap()).unwrap();
@@ -436,6 +815,7 @@ impl Parser {
                     }
                 }
                 self.skip_ws_nl()?;
+                self.expand_aliases_at_cmd();
                 cmds.push(Arc::new(self.parse_command()?));
             } else {
                 break;
@@ -474,8 +854,7 @@ impl Parser {
             self.pos += 1;
             return self.finish_compound(Compound::Subshell(body));
         }
-        if self.at_keyword("{") {
-            self.pos += 1;
+        if self.eat_keyword("{") {
             let body = self.parse_list(&|p| p.at_keyword("}"))?;
             if body.items.is_empty() {
                 return Err(self.unexpected());
@@ -483,44 +862,44 @@ impl Parser {
             self.expect_keyword("}")?;
             return self.finish_compound(Compound::Brace(body));
         }
-        if self.at_keyword("if") {
-            self.pos += 2;
+        if self.eat_keyword("if") {
             return self.parse_if();
         }
-        if self.at_keyword("while") || self.at_keyword("until") {
-            let until = self.at_keyword("until");
-            self.pos += 5;
+        if self.eat_keyword("while") {
             let cond = self.parse_list(&|p| p.at_keyword("do"))?;
             if cond.items.is_empty() {
                 return Err(self.unexpected());
             }
             let body = self.parse_do_group()?;
-            return self.finish_compound(Compound::While(cond, body, until));
+            return self.finish_compound(Compound::While(cond, body, false));
         }
-        if self.at_keyword("for") {
-            self.pos += 3;
+        if self.eat_keyword("until") {
+            let cond = self.parse_list(&|p| p.at_keyword("do"))?;
+            if cond.items.is_empty() {
+                return Err(self.unexpected());
+            }
+            let body = self.parse_do_group()?;
+            return self.finish_compound(Compound::While(cond, body, true));
+        }
+        if self.eat_keyword("for") {
             return self.parse_for();
         }
         if self.at_keyword("select") {
             return self.err("select: interactive select loop is not supported");
         }
-        if self.at_keyword("case") {
-            self.pos += 4;
+        if self.eat_keyword("case") {
             return self.parse_case();
         }
-        if self.at_keyword("[[") {
+        if self.eat_keyword("[[") {
             let line = self.line();
-            self.pos += 2;
             let e = self.parse_cond_or()?;
             self.skip_blanks();
-            if !self.at_keyword("]]") {
+            if !self.eat_keyword("]]") {
                 return Err(self.unexpected());
             }
-            self.pos += 2;
             return self.finish_compound(Compound::Cond(e, line));
         }
-        if self.at_keyword("function") {
-            self.pos += 8;
+        if self.eat_keyword("function") {
             self.skip_blanks();
             let w = self.read_word(false)?;
             let name = match w.and_then(|w| w.as_plain()) {
@@ -568,8 +947,7 @@ impl Parser {
 
     fn parse_do_group(&mut self) -> PResult<Program> {
         self.skip_ws_nl()?;
-        if self.at_keyword("{") {
-            self.pos += 1;
+        if self.eat_keyword("{") {
             let body = self.parse_list(&|p| p.at_keyword("}"))?;
             if body.items.is_empty() {
                 return Err(self.unexpected());
@@ -601,8 +979,7 @@ impl Parser {
         arms.push((cond, body));
         loop {
             self.skip_ws_nl()?;
-            if self.at_keyword("elif") {
-                self.pos += 4;
+            if self.eat_keyword("elif") {
                 let cond = self.parse_list(&|p| p.at_keyword("then"))?;
                 if cond.items.is_empty() {
                     return Err(self.unexpected());
@@ -613,8 +990,7 @@ impl Parser {
                     return Err(self.unexpected());
                 }
                 arms.push((cond, body));
-            } else if self.at_keyword("else") {
-                self.pos += 4;
+            } else if self.eat_keyword("else") {
                 let eb = self.parse_list(&|p| p.at_keyword("fi"))?;
                 if eb.items.is_empty() {
                     return Err(self.unexpected());
@@ -645,7 +1021,7 @@ impl Parser {
                     }
                     self.pos += 1;
                 } else {
-                    match self.parse_arith_until_close(None)? {
+                    match self.parse_arith_until_close_inner(true, None)? {
                         Some(w) => exprs.push(w),
                         None => return Err(self.unexpected()),
                     }
@@ -661,7 +1037,7 @@ impl Parser {
             return self.finish_compound(Compound::ArithFor(a, b, c, body, for_line));
         }
         let name = match self.read_word(false)?.and_then(|w| w.as_plain()) {
-            Some(n) if is_name(&n) => n,
+            Some(n) if !n.is_empty() => n,
             _ => return Err(self.unexpected()),
         };
         self.skip_blanks();
@@ -669,8 +1045,7 @@ impl Parser {
         // optional newlines before `in`
         let save = self.pos;
         self.skip_ws_nl()?;
-        if self.at_keyword("in") {
-            self.pos += 2;
+        if self.eat_keyword("in") {
             let mut ws = vec![];
             loop {
                 self.skip_blanks();
@@ -712,8 +1087,7 @@ impl Parser {
         let mut arms = vec![];
         loop {
             self.skip_ws_nl()?;
-            if self.at_keyword("esac") {
-                self.pos += 4;
+            if self.eat_keyword("esac") {
                 break;
             }
             if self.peek() == Some('(') {
@@ -738,14 +1112,14 @@ impl Parser {
             }
             let body = self.parse_list(&|p| p.at_keyword("esac"))?;
             self.skip_ws_nl()?;
-            let term = if self.starts_with(";;&") {
-                self.pos += 3;
+            let term = if let Some(end) = self.match_op(";;&") {
+                self.pos = end;
                 CaseTerm::Continue
-            } else if self.starts_with(";;") {
-                self.pos += 2;
+            } else if let Some(end) = self.match_op(";;") {
+                self.pos = end;
                 CaseTerm::Break
-            } else if self.starts_with(";&") {
-                self.pos += 2;
+            } else if let Some(end) = self.match_op(";&") {
+                self.pos = end;
                 CaseTerm::Fallthrough
             } else if self.at_keyword("esac") {
                 CaseTerm::Break
@@ -901,13 +1275,18 @@ impl Parser {
                 self.pos += 1;
                 continue;
             }
-            let mut sub = self.parse_parts(Mode::Normal, &|p: &Parser| {
+            let sub = self.parse_parts(Mode::Normal, &|p: &Parser| {
                 matches!(p.peek(), Some('(') | Some(')') | Some('|') | Some('<') | Some('>') | Some('&') | Some(';') | Some(' ') | Some('\t') | Some('\r') | Some('\n'))
             })?;
             if sub.is_empty() {
                 break;
             }
-            parts.append(&mut sub);
+            for p in sub {
+                match (parts.last_mut(), p) {
+                    (Some(WordPart::Lit(a)), WordPart::Lit(b)) => a.push_str(&b),
+                    (_, p) => parts.push(p),
+                }
+            }
         }
         Ok(Word { parts })
     }
@@ -925,6 +1304,23 @@ impl Parser {
         i += 1;
         while self.s.get(i).is_some_and(|c| *c == '_' || c.is_ascii_alphanumeric()) {
             i += 1;
+        }
+        if self.s.get(i) == Some(&'[') {
+            i += 1;
+            let sub_start = i;
+            let mut depth = 1usize;
+            while i < self.s.len() && depth > 0 {
+                match self.s[i] {
+                    '\\' => i += 2,
+                    '[' => { depth += 1; i += 1; }
+                    ']' => { depth -= 1; i += 1; }
+                    '\n' => return None,
+                    _ => i += 1,
+                }
+            }
+            if depth != 0 || i <= sub_start + 1 {
+                return None;
+            }
         }
         if self.s.get(i) == Some(&'}')
             && matches!(self.s.get(i + 1), Some('<') | Some('>'))
@@ -949,7 +1345,7 @@ impl Parser {
         }
         match self.s.get(i) {
             Some('<') | Some('>') => true,
-            Some('&') if i == self.pos => self.s.get(i + 1) == Some(&'>'),
+            Some('&') if i == self.pos => self.peek_op_at1() == Some('>'),
             _ => false,
         }
     }
@@ -989,9 +1385,9 @@ impl Parser {
             (">", RedirOp::Out),
         ];
         for (t, op) in ops {
-            if self.starts_with(t) {
+            if let Some(end) = self.match_op(t) {
                 let strip = *t == "<<-";
-                self.pos += t.len();
+                self.pos = end;
                 self.skip_blanks();
                 let target = match self.read_word(false)? {
                     Some(w) => w,
@@ -1001,8 +1397,8 @@ impl Parser {
                     let quoted = target.parts.iter().any(|p| !matches!(p, WordPart::Lit(_)));
                     let delim = word_raw_text(&target.parts);
                     let slot = Arc::new(OnceLock::new());
-                    let hline = self.line();
-                    self.pending.push(PendingHeredoc { delim, strip_tabs: strip, quoted, slot: slot.clone(), line: hline });
+                    let line = self.line();
+                    self.pending.push(PendingHeredoc { delim, strip_tabs: strip, quoted, line, slot: slot.clone() });
                     return Ok(Redir { fd, fd_var, op: op.clone(), target, heredoc: Some(slot) });
                 }
                 return Ok(Redir { fd, fd_var, op: op.clone(), target, heredoc: None });
@@ -1054,11 +1450,21 @@ impl Parser {
                     sc.assigns.push(a);
                     continue;
                 }
-            } else if decl {
-                if let Some(a) = self.try_assignment()? {
-                    sc.words.push(Word::lit(&a.name));
-                    sc.decl_assigns.push((sc.words.len() - 1, a));
+                if self.try_expand_alias_once() {
+                    self.expand_aliases_at_cmd();
                     continue;
+                }
+            } else {
+                if self.pop_finished_aliases() {
+                    self.expand_aliases_at_cmd();
+                    continue;
+                }
+                if decl {
+                    if let Some(a) = self.try_assignment()? {
+                        sc.words.push(Word::lit(&a.name));
+                        sc.decl_assigns.push((sc.words.len() - 1, a));
+                        continue;
+                    }
                 }
             }
             match self.read_word(false)? {
@@ -1124,6 +1530,40 @@ impl Parser {
                         break;
                     }
                     None => return Err(self.unexpected()),
+                    Some('[') => {
+                        // Keyed compound element `[key]=val` / `[key]+=val` may contain unquoted
+                        // spaces inside `[...]` (e.g. `declare -A m=([a b]=1)` or `a=([1 + 2]=x)`).
+                        let elem_start = self.pos;
+                        self.pos += 1;
+                        let key_parts = self.parse_parts(Mode::Param, &|p: &Parser| p.peek() == Some(']'))?;
+                        if self.peek() == Some(']') {
+                            self.pos += 1;
+                            let eq_tok = if self.starts_with("+=") {
+                                self.pos += 2;
+                                Some("]+=")
+                            } else if self.peek() == Some('=') {
+                                self.pos += 1;
+                                Some("]=")
+                            } else {
+                                None
+                            };
+                            if let Some(tok) = eq_tok {
+                                let val_parts = self.parse_parts(Mode::Assign, &|p: &Parser| p.peek().map_or(true, is_meta))?;
+                                let mut parts = Vec::with_capacity(key_parts.len() + val_parts.len() + 2);
+                                parts.push(WordPart::Lit("[".to_string()));
+                                parts.extend(key_parts);
+                                parts.push(WordPart::Lit(tok.to_string()));
+                                parts.extend(val_parts);
+                                ws.push(Word { parts });
+                                continue;
+                            }
+                        }
+                        self.pos = elem_start;
+                        match self.read_word(false)? {
+                            Some(w) => ws.push(w),
+                            None => return Err(self.unexpected()),
+                        }
+                    }
                     _ => match self.read_word(false)? {
                         Some(w) => ws.push(w),
                         None => return Err(self.unexpected()),
@@ -1147,9 +1587,10 @@ impl Parser {
 
     fn read_word_inner(&mut self, in_cond: bool) -> PResult<Option<Word>> {
         let parts = if in_cond {
+            let start = self.pos;
             self.parse_parts(Mode::Normal, &|p: &Parser| {
                 p.peek().map_or(true, |c| matches!(c, ' ' | '\t' | '\r' | '\n' | ';' | '&' | '|' | '(' | ')'))
-                    || p.starts_with("]]") && p.peek_at(2).map_or(true, |c| is_meta(c))
+                    || (p.pos == start && p.starts_with("]]") && p.peek_at(2).map_or(true, |c| is_meta(c)))
             })?
         } else {
             self.parse_parts(Mode::Normal, &|p: &Parser| p.peek().map_or(true, is_meta))?
@@ -1275,6 +1716,21 @@ impl Parser {
                     self.pos += 1;
                     parts.push(WordPart::SQ(t));
                 }
+                '\'' if mode == Mode::ParamDQ => {
+                    // In Bash, inside `"${var:-'...'}"`, single quotes are preserved literally
+                    // AND protect a closing `}` inside them from ending the parameter expansion.
+                    let start = self.pos;
+                    self.pos += 1;
+                    while self.pos < self.s.len() && self.s[self.pos] != '\'' {
+                        self.pos += 1;
+                    }
+                    if self.pos >= self.s.len() {
+                        return self.err("bad substitution: no closing `}'");
+                    }
+                    self.pos += 1;
+                    let t: String = self.s[start..self.pos].iter().collect();
+                    parts.push(WordPart::SQ(t));
+                }
                 '"' if mode != Mode::Heredoc && mode != Mode::DQ => {
                     let qline = self.line();
                     self.pos += 1;
@@ -1330,17 +1786,40 @@ impl Parser {
                     let prog = parse_script(&raw)?;
                     parts.push(WordPart::CmdSub(Arc::new(prog)));
                 }
-                '~' if (mode == Mode::Normal && self.pos == word_start)
-                    || (mode == Mode::Assign && (self.pos == word_start || self.s[self.pos - 1] == ':')) =>
+                '~' if {
+                    let normal_assign_tilde = mode == Mode::Normal
+                        && self.pos > word_start
+                        && matches!(self.s[self.pos - 1], '=' | ':')
+                        && {
+                            let mut eq = word_start;
+                            while eq < self.pos && (self.s[eq].is_ascii_alphanumeric() || self.s[eq] == '_') {
+                                eq += 1;
+                            }
+                            eq > word_start
+                                && (self.s[word_start].is_ascii_alphabetic() || self.s[word_start] == '_')
+                                && self.s.get(eq) == Some(&'=')
+                                && (self.pos == eq + 1 || self.s[self.pos - 1] == ':')
+                        };
+                    (mode == Mode::Normal && (self.pos == word_start || normal_assign_tilde))
+                        || (mode == Mode::Assign && (self.pos == word_start || self.s[self.pos - 1] == ':'))
+                        || (mode == Mode::Param && self.pos == word_start)
+                } =>
                 {
+                    let in_assign_word = mode == Mode::Assign
+                        || (mode == Mode::Normal && self.pos > word_start);
                     let mut j = self.pos + 1;
-                    while j < self.s.len() && (self.s[j].is_ascii_alphanumeric() || matches!(self.s[j], '_' | '-' | '.')) {
+                    if j < self.s.len() && self.s[j] == '+' {
                         j += 1;
+                    } else {
+                        while j < self.s.len() && (self.s[j].is_ascii_alphanumeric() || matches!(self.s[j], '_' | '-' | '.')) {
+                            j += 1;
+                        }
                     }
                     let end_ok = j >= self.s.len()
                         || self.s[j] == '/'
                         || is_meta(self.s[j])
-                        || (mode == Mode::Assign && self.s[j] == ':');
+                        || (mode == Mode::Param && self.s[j] == '}')
+                        || (in_assign_word && self.s[j] == ':');
                     if end_ok {
                         let user: String = self.s[self.pos + 1..j].iter().collect();
                         self.pos = j;
@@ -1382,7 +1861,14 @@ impl Parser {
                 };
                 parts.push(WordPart::SQ(s));
             }
-            Some('"') if matches!(mode, Mode::Normal | Mode::Assign | Mode::Param) => {
+            Some('\'') if mode == Mode::ParamDQ => {
+                let start = self.pos;
+                self.pos += 2;
+                let s = self.read_ansi_c()?;
+                let raw: String = self.s[start..self.pos].iter().collect();
+                parts.push(WordPart::ExtQuote(raw, s));
+            }
+            Some('"') if matches!(mode, Mode::Normal | Mode::Assign | Mode::Param | Mode::ParamDQ) => {
                 let qline = self.line();
                 self.pos += 2;
                 let inner = match self.parse_parts(Mode::DQ, &|p: &Parser| p.peek() == Some('"')) {
@@ -1434,20 +1920,22 @@ impl Parser {
             }
             Some(c) if c == '_' || c.is_ascii_alphabetic() => {
                 self.pos += 1;
-                let start = self.pos;
-                while let Some(c) = self.peek() {
-                    if c == '_' || c.is_ascii_alphanumeric() {
-                        self.pos += 1;
-                    } else {
-                        break;
+                let mut name = String::new();
+                loop {
+                    self.skip_bsnl();
+                    match self.peek() {
+                        Some(c) if c == '_' || c.is_ascii_alphanumeric() => {
+                            name.push(c);
+                            self.pos += 1;
+                        }
+                        _ => break,
                     }
                 }
-                let name: String = self.s[start..self.pos].iter().collect();
-                parts.push(WordPart::Param(Box::new(ParamExp { name, sub: Subscript::None, op: ParamOp::Plain })));
+                parts.push(WordPart::Param(Box::new(ParamExp { name, sub: Subscript::None, op: ParamOp::Plain, unbraced: true })));
             }
             Some(c) if c.is_ascii_digit() || matches!(c, '@' | '*' | '#' | '?' | '-' | '$' | '!') => {
                 self.pos += 2;
-                parts.push(WordPart::Param(Box::new(ParamExp { name: c.to_string(), sub: Subscript::None, op: ParamOp::Plain })));
+                parts.push(WordPart::Param(Box::new(ParamExp { name: c.to_string(), sub: Subscript::None, op: ParamOp::Plain, unbraced: true })));
             }
             _ => {
                 self.pos += 1;
@@ -1461,6 +1949,10 @@ impl Parser {
     /// `dollar_pos` is the `$` of a `$((` form (only that form has bash's expansion-time
     /// comment scan that can swallow the closing parens); pass None for `((...))` forms.
     fn parse_arith_until_close(&mut self, dollar_pos: Option<usize>) -> PResult<Option<Word>> {
+        self.parse_arith_until_close_inner(false, dollar_pos)
+    }
+
+    fn parse_arith_until_close_inner(&mut self, forbid_semi: bool, dollar_pos: Option<usize>) -> PResult<Option<Word>> {
         let mut parts = vec![];
         let mut depth = 0i32;
         loop {
@@ -1468,6 +1960,9 @@ impl Parser {
                 None => return self.err("unexpected EOF while looking for matching `)'"),
                 Some(c) => c,
             };
+            if forbid_semi && depth == 0 && c == ';' {
+                return Err(self.unexpected());
+            }
             if c == ')' && depth == 0 {
                 if self.peek_at(1) == Some(')') {
                     let close_end = self.pos + 2;
@@ -1484,6 +1979,7 @@ impl Parser {
                                     name: String::new(),
                                     sub: Subscript::None,
                                     op: ParamOp::BadSubst(format!("no closing `)' in {}", raw)),
+                                    unbraced: false,
                                 }))],
                             }));
                         }
@@ -1505,8 +2001,17 @@ impl Parser {
                 push_lit(&mut parts, c);
                 continue;
             }
-            let mut sub = self.parse_parts(Mode::Arith, &|p: &Parser| matches!(p.peek(), Some('(') | Some(')')))?;
-            parts.append(&mut sub);
+            let sub = if forbid_semi && depth == 0 {
+                self.parse_parts(Mode::Arith, &|p: &Parser| matches!(p.peek(), Some('(') | Some(')') | Some(';')))?
+            } else {
+                self.parse_parts(Mode::Arith, &|p: &Parser| matches!(p.peek(), Some('(') | Some(')')))?
+            };
+            for part in sub {
+                match (parts.last_mut(), part) {
+                    (Some(WordPart::Lit(a)), WordPart::Lit(b)) => a.push_str(&b),
+                    (_, p) => parts.push(p),
+                }
+            }
         }
     }
 
@@ -1561,6 +2066,20 @@ impl Parser {
             let mut tmp = [0u8; 4];
             buf.extend_from_slice(ch.encode_utf8(&mut tmp).as_bytes());
         };
+        let push_src_ch = |p: &mut Parser, buf: &mut Vec<u8>, ch: char| {
+            if ch == crate::shell::RAW_BYTE_ESC {
+                if let Some(nx) = p.peek().filter(|&n| (0x10FF7F..=0x10FFFF).contains(&(n as u32))) {
+                    p.pos += 1;
+                    push_ch(buf, nx);
+                } else {
+                    push_ch(buf, ch);
+                }
+            } else if (0x10FF80..=0x10FFFF).contains(&(ch as u32)) {
+                buf.push((ch as u32 - crate::shell::RAW_BYTE_BASE) as u8);
+            } else {
+                push_ch(buf, ch);
+            }
+        };
         loop {
             let c = match self.peek() {
                 None => return self.err("unexpected EOF while looking for matching `''"),
@@ -1568,10 +2087,14 @@ impl Parser {
             };
             self.pos += 1;
             if c == '\'' {
+                // Bash truncates ANSI-C $'...' strings at the first NUL byte.
+                if let Some(z) = out.iter().position(|&b| b == 0) {
+                    out.truncate(z);
+                }
                 return Ok(crate::shell::encode_raw_bytes(&out));
             }
             if c != '\\' {
-                push_ch(&mut out, c);
+                push_src_ch(self, &mut out, c);
                 continue;
             }
             let e = match self.peek() {
@@ -1659,7 +2182,7 @@ impl Parser {
                 }
                 other => {
                     out.push(b'\\');
-                    push_ch(&mut out, other);
+                    push_src_ch(self, &mut out, other);
                 }
             }
         }
@@ -1703,6 +2226,7 @@ impl Parser {
                             name: String::new(),
                             sub: Subscript::None,
                             op: ParamOp::BadSubst(format!("${{{}", raw)),
+                            unbraced: false,
                         });
                     }
                 }
@@ -1729,32 +2253,40 @@ impl Parser {
                 self.pos += 1;
                 prefix_op = Some(ParamOp::Length);
             }
-        } else if self.peek() == Some('!') && self.peek_at(1).map_or(false, |c| c == '_' || c.is_ascii_alphanumeric() || c == '@' || c == '*') {
+        } else if self.peek() == Some('!') && self.peek_at(1).map_or(false, |c| c == '_' || c.is_ascii_alphanumeric() || matches!(c, '@' | '*' | '#')) {
             self.pos += 1;
             prefix_op = Some(ParamOp::Indirect);
         }
-        let start = self.pos;
+        self.skip_bsnl();
         let name: String;
         match self.peek() {
             Some(c) if c == '_' || c.is_ascii_alphabetic() => {
-                while let Some(c) = self.peek() {
-                    if c == '_' || c.is_ascii_alphanumeric() {
-                        self.pos += 1;
-                    } else {
-                        break;
+                let mut nm = String::new();
+                loop {
+                    self.skip_bsnl();
+                    match self.peek() {
+                        Some(c) if c == '_' || c.is_ascii_alphanumeric() => {
+                            nm.push(c);
+                            self.pos += 1;
+                        }
+                        _ => break,
                     }
                 }
-                name = self.s[start..self.pos].iter().collect();
+                name = nm;
             }
             Some(c) if c.is_ascii_digit() => {
-                while let Some(c) = self.peek() {
-                    if c.is_ascii_digit() {
-                        self.pos += 1;
-                    } else {
-                        break;
+                let mut nm = String::new();
+                loop {
+                    self.skip_bsnl();
+                    match self.peek() {
+                        Some(c) if c.is_ascii_digit() => {
+                            nm.push(c);
+                            self.pos += 1;
+                        }
+                        _ => break,
                     }
                 }
-                name = self.s[start..self.pos].iter().collect();
+                name = nm;
             }
             Some(c) if matches!(c, '@' | '*' | '#' | '?' | '-' | '$' | '!') => {
                 self.pos += 1;
@@ -1762,6 +2294,7 @@ impl Parser {
             }
             _ => return self.defer_bad_subst(open_pos),
         }
+        self.skip_bsnl();
         let mut sub = Subscript::None;
         if self.peek() == Some('[') {
             self.pos += 1;
@@ -1776,7 +2309,7 @@ impl Parser {
                 // quotes stay literal there (only double-quoted parts are stripped), so
                 // parse with the same rules as $((...)) expressions
                 let ps = self.parse_parts(Mode::Arith, &|p: &Parser| p.peek() == Some(']'))?;
-                if self.peek() != Some(']') {
+                if self.peek() != Some(']') || ps.is_empty() {
                     return self.defer_bad_subst(open_pos);
                 }
                 self.pos += 1;
@@ -1788,7 +2321,7 @@ impl Parser {
             if matches!(op, ParamOp::Indirect) && matches!(sub, Subscript::None) && matches!(self.peek(), Some('*') | Some('@')) && self.peek_at(1) == Some('}') {
                 let star = self.peek() == Some('*');
                 self.pos += 2;
-                return Ok(ParamExp { name, sub, op: ParamOp::PrefixNames(star) });
+                return Ok(ParamExp { name, sub, op: ParamOp::PrefixNames(star), unbraced: false });
             }
             // `${!x:-d}`, `${!x#p}`, `${!x/a/b}`, `${!x^}`, `${!x@Q}`, `${!x:1:2}` …: bash expands the
             // indirection first and applies the operator to the parameter it names. Parse the
@@ -1805,7 +2338,7 @@ impl Parser {
                 } else {
                     op
                 };
-                return Ok(ParamExp { name, sub, op });
+                return Ok(ParamExp { name, sub, op, unbraced: false });
             }
         }
         let close = |p: &Parser| p.peek() == Some('}');
@@ -1908,7 +2441,7 @@ impl Parser {
         }
         self.pos += 1;
         let op = if indirect_op { ParamOp::IndirectOp(Box::new(op)) } else { op };
-        Ok(ParamExp { name, sub, op })
+        Ok(ParamExp { name, sub, op, unbraced: false })
     }
 
     fn parse_substr_arith(&mut self, stop_colon: bool) -> PResult<Word> {
@@ -1989,7 +2522,7 @@ fn word_raw_text(parts: &[WordPart]) -> String {
     let mut s = String::new();
     for p in parts {
         match p {
-            WordPart::Lit(t) | WordPart::SQ(t) => s.push_str(t),
+            WordPart::Lit(t) | WordPart::SQ(t) | WordPart::ExtQuote(_, t) => s.push_str(t),
             WordPart::DQ(inner) => s.push_str(&word_raw_text(inner)),
             WordPart::Param(pe) => {
                 s.push('$');

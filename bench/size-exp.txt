@@ -1,7 +1,0 @@
-fat-s opt=s lto=fat cgu=1 panic=unwind rc=0 bytes=8706560 build_s=277
-fat-z opt=z lto=fat cgu=1 panic=unwind rc=0 bytes=7615488 build_s=185
-fat-s-abort opt=s lto=fat cgu=1 panic=abort rc=0 bytes=7919104 build_s=193
-thin-3 opt=3 lto=thin cgu=1 panic=unwind rc=0 bytes=12328448 build_s=278
-ALLDONE
-r3-fat-z opt=z lto=fat cgu=1 panic=unwind rc=0 bytes=7615488 build_s=123
-ALLDONE

@@ -68,7 +68,7 @@ pub enum Kind {
     // Read-only job metadata visible to `jobs` in a pipeline or $(...).
     Inherited,
     Thread(Option<std::thread::JoinHandle<i32>>),
-    Child(std::process::Child),
+    Child(crate::proc::Child),
 }
 
 pub struct Entry {
@@ -78,6 +78,7 @@ pub struct Entry {
     pub ctl: Arc<JobCtl>,
     pub cmd: String,
     pub status: Option<i32>,
+    pub procsub: bool,
 }
 
 impl Entry {
@@ -122,7 +123,11 @@ impl Entry {
                 }
             }
             Kind::Child(c) => {
-                let st = c.wait().map(crate::proc::status_code).unwrap_or(1);
+                #[cfg(windows)]
+                let r = c.wait_bg();
+                #[cfg(not(windows))]
+                let r = c.wait();
+                let st = r.map(crate::proc::status_code).unwrap_or(1);
                 crate::proc::unregister(c.id());
                 st
             }
@@ -149,7 +154,7 @@ impl Table {
     pub fn inherit(&mut self, parent: &Self) {
         self.list.extend(parent.list.iter().map(|e| Entry {
             num: e.num, pid: e.pid, kind: Kind::Inherited,
-            ctl: e.ctl.clone(), cmd: e.cmd.clone(), status: e.status,
+            ctl: e.ctl.clone(), cmd: e.cmd.clone(), status: e.status, procsub: e.procsub,
         }));
     }
 
@@ -179,17 +184,24 @@ impl Table {
         self.done.retain(|e| e.0 != pid);
     }
 
-    pub fn wait_all(&mut self) {
-        for mut job in self.list.drain(..) { job.finish(); }
+    pub fn clear_done(&mut self) {
         self.done.clear();
     }
 
     pub fn add(&mut self, pid: u32, kind: Kind, ctl: Arc<JobCtl>, cmd: String) -> usize {
+        self.add_inner(pid, kind, ctl, cmd, false)
+    }
+
+    pub fn add_procsub(&mut self, pid: u32, kind: Kind, ctl: Arc<JobCtl>, cmd: String) -> usize {
+        self.add_inner(pid, kind, ctl, cmd, true)
+    }
+
+    fn add_inner(&mut self, pid: u32, kind: Kind, ctl: Arc<JobCtl>, cmd: String, procsub: bool) -> usize {
         self.own_jobs();
         // Process IDs can be reused after the OS child has been reaped.
         if matches!(kind, Kind::Child(_)) { self.done.retain(|e| e.0 != pid); }
         let num = self.list.iter().map(|e| e.num).max().unwrap_or(0) + 1;
-        self.list.push(Entry { num, pid, kind, ctl, cmd, status: None });
+        self.list.push(Entry { num, pid, kind, ctl, cmd, status: None, procsub });
         num
     }
     /// Resolve a job spec (`%1`, `%%`, `%+`, `%-`, `%name`, `%?text`) or a pid to an index.
@@ -240,7 +252,13 @@ pub fn signal_pid(pid: u32, sig: i32) -> bool {
         }
         let mut code: u32 = 0;
         let alive = GetExitCodeProcess(h, &mut code) != 0 && code == STILL_ACTIVE as u32;
-        let ok = if sig == 0 { alive } else { alive && TerminateProcess(h, 128 + sig as u32) != 0 };
+        let ok = if sig == 0 {
+            alive
+        } else if alive && sig != 9 && crate::proc::try_soft_signal(pid, sig) {
+            true
+        } else {
+            alive && TerminateProcess(h, 128 + sig as u32) != 0
+        };
         CloseHandle(h);
         ok
     }
@@ -327,6 +345,7 @@ fn part_src(p: &WordPart, out: &mut String) {
             out.push_str(t);
             out.push('\'');
         }
+        WordPart::ExtQuote(raw, _) => out.push_str(raw),
         WordPart::DQ(v) => {
             out.push('"');
             for x in v {

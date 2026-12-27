@@ -47,7 +47,7 @@ fn usage_opt(sh: &Shell, io: &Io, cmd: &str, c: char) -> i32 {
     2
 }
 
-pub fn run(sh: &mut Shell, argv: &[String], io: &Io) -> R<i32> {
+pub fn run(sh: &mut Shell, argv: &[String], io: &mut Io) -> R<i32> {
     let name = argv[0].as_str();
     let args = &argv[1..];
     Ok(match name {
@@ -59,8 +59,8 @@ pub fn run(sh: &mut Shell, argv: &[String], io: &Io) -> R<i32> {
         "pwd" => {
             let phys = args.iter().any(|a| a == "-P");
             let p = if phys { std::fs::canonicalize(&sh.cwd).unwrap_or(sh.cwd.clone()) } else { sh.cwd.clone() };
-            io.outf(format_args!("{}\n", path::to_posix(&p)));
-            0
+            let line = format!("{}\n", path::to_posix(&p));
+            write_stdout(sh, "pwd", io, line.as_bytes())
         }
         "export" | "local" | "declare" | "typeset" | "readonly" => {
             let dargs: Vec<DeclArg> = args.iter().map(|a| DeclArg::Word(a.clone())).collect();
@@ -74,10 +74,19 @@ pub fn run(sh: &mut Shell, argv: &[String], io: &Io) -> R<i32> {
             st
         }
         "shift" => {
+            let args = if args.first().is_some_and(|a| a == "--") { &args[1..] } else { args };
             let n: usize = match args.first() {
                 None => 1,
-                Some(a) => match a.parse() {
-                    Ok(n) => n,
+                Some(a) => match a.trim().parse::<i64>() {
+                    Ok(_) if args.len() > 1 => {
+                        sh.err_kv(io, "shift", "too many arguments");
+                        return Err(Flow::Exit(1));
+                    }
+                    Ok(k) if k < 0 => {
+                        sh.err_kv2(io, "shift", a, "shift count out of range");
+                        return Ok(1);
+                    }
+                    Ok(k) => k as usize,
                     Err(_) => return Ok(usage(sh, io, &format!("shift: {}: numeric argument required", a))),
                 },
             };
@@ -89,10 +98,17 @@ pub fn run(sh: &mut Shell, argv: &[String], io: &Io) -> R<i32> {
             }
         }
         "exit" => {
+            let args = if args.first().is_some_and(|a| a == "--") { &args[1..] } else { args };
             let code = match args.first() {
-                None => sh.status,
-                Some(a) => match a.parse::<i64>() {
-                    Ok(n) => (n & 0xff) as i32,
+                None => sh.rare.as_ref().and_then(|r| r.exit_trap_status).unwrap_or(sh.status),
+                Some(a) => match a.trim().parse::<i64>() {
+                    Ok(n) => {
+                        if args.len() > 1 {
+                            sh.err_kv(io, "exit", "too many arguments");
+                            return Err(Flow::Exit(1));
+                        }
+                        (n & 0xff) as i32
+                    }
                     Err(_) => {
                         sh.err_kv2(io, "exit", &(a), "numeric argument required");
                         2
@@ -100,15 +116,24 @@ pub fn run(sh: &mut Shell, argv: &[String], io: &Io) -> R<i32> {
                 },
             };
             sh.status = code;
-            let tio = crate::shell::TOP_IO.with(|t| t.borrow().clone()).unwrap_or_else(|| io.clone());
-            let code = sh.run_exit_trap(&tio).unwrap_or(code);
+            if sh.func_depth == 0 {
+                sh.restore_temp_redirs(0, io);
+            }
+            let code = sh.run_exit_trap(io).unwrap_or(code);
             return Err(Flow::Exit(code));
         }
         "return" => {
+            let args = if args.first().is_some_and(|a| a == "--") { &args[1..] } else { args };
             let code = match args.first() {
-                None => sh.status,
-                Some(a) => match a.parse::<i64>() {
-                    Ok(n) => (n & 0xff) as i32,
+                None => sh.rare.as_ref().and_then(|r| r.exit_trap_status).unwrap_or(sh.status),
+                Some(a) => match a.trim().parse::<i64>() {
+                    Ok(n) => {
+                        if args.len() > 1 {
+                            sh.err_kv(io, "return", "too many arguments");
+                            return Err(Flow::Exit(1));
+                        }
+                        (n & 0xff) as i32
+                    }
                     Err(_) => {
                         sh.err_kv2(io, "return", &(a), "numeric argument required");
                         2
@@ -122,16 +147,20 @@ pub fn run(sh: &mut Shell, argv: &[String], io: &Io) -> R<i32> {
             return Err(Flow::Return(code));
         }
         "break" | "continue" => {
-            if args.len() > 1 {
-                sh.err_kv(io, name, "too many arguments");
-                return Ok(1);
-            }
+            let args = if args.first().is_some_and(|a| a == "--") { &args[1..] } else { args };
             let n: usize = match args.first() {
                 None => 1,
                 Some(a) => match a.trim().parse::<i64>() {
+                    Ok(_) if args.len() > 1 => {
+                        sh.err_kv(io, name, "too many arguments");
+                        return Err(Flow::Exit(1));
+                    }
                     Ok(k) if k >= 1 => k as usize,
                     Ok(_) => {
                         sh.err_kv2(io, name, a, "loop count out of range");
+                        if sh.loop_depth > 0 {
+                            return Err(Flow::BreakErr(sh.loop_depth));
+                        }
                         return Ok(1);
                     }
                     Err(_) => {
@@ -148,26 +177,21 @@ pub fn run(sh: &mut Shell, argv: &[String], io: &Io) -> R<i32> {
             return Err(if name == "break" { Flow::Break(n) } else { Flow::Continue(n) });
         }
         "eval" => {
+            let mut args = args;
+            if let Some(first) = args.first() {
+                if first == "--" {
+                    args = &args[1..];
+                } else if first.starts_with('-') && first.len() > 1 {
+                    let bad = first.chars().nth(1).unwrap_or('?');
+                    sh.errf(io, format_args!("eval: -{}: invalid option", bad));
+                    return Ok(2);
+                }
+            }
             let src = args.join(" ");
             if src.trim().is_empty() {
                 return Ok(0);
             }
-            let (parsed, warnings) = crate::parser::parse_script_collect(&src);
-            for (line, msg) in warnings {
-                let saved = sh.line;
-                sh.line = line;
-                sh.errmsg(io, &msg);
-                sh.line = saved;
-            }
-            return match parsed {
-                Ok(p) => sh.run_program_top(&p, io, false),
-                Err(e) => {
-                    // bash's eval diagnostics read `name: eval: line N: message`
-                    let name = sh.err_script_name();
-                    io.errf(format_args!("{}: eval: line {}: {}\n", name, e.line, e.msg));
-                    Ok(2)
-                }
-            };
+            return sh.run_source_incremental(&src, io, false, false, Some("eval"));
         }
         "source" | "." => return source(sh, args, io),
         "test" => {
@@ -185,7 +209,7 @@ pub fn run(sh: &mut Shell, argv: &[String], io: &Io) -> R<i32> {
         }
         "read" => {
             crate::shell::flush_out();
-            let st = read_builtin(sh, args, io);
+            let st = read_builtin(sh, args, io)?;
             if let Some(c) = sh.pending_exit.take() {
                 return Err(Flow::Exit(c));
             }
@@ -195,9 +219,10 @@ pub fn run(sh: &mut Shell, argv: &[String], io: &Io) -> R<i32> {
         "type" | "which" => type_builtin(sh, name, args, io),
         "command" => return command_builtin(sh, args, io),
         "builtin" => {
+            let args = if args.first().is_some_and(|a| a == "--") { &args[1..] } else { args };
             if args.is_empty() {
                 0
-            } else if is_builtin(&args[0]) {
+            } else if sh.is_builtin_enabled(&args[0]) {
                 return run(sh, args, io);
             } else {
                 sh.err_kv2(io, "builtin", &(args[0]), "not a shell builtin");
@@ -226,7 +251,9 @@ pub fn run(sh: &mut Shell, argv: &[String], io: &Io) -> R<i32> {
             }
             0
         }
-        "alias" | "unalias" | "enable" => 0,
+        "alias" => alias_builtin(sh, args, io),
+        "unalias" => unalias_builtin(sh, args, io),
+        "enable" => enable_builtin(sh, args, io),
         "caller" => caller_builtin(sh, args, io),
         "times" => times_builtin(io),
         "ulimit" => ulimit_builtin(sh, args, io),
@@ -243,24 +270,28 @@ pub fn run(sh: &mut Shell, argv: &[String], io: &Io) -> R<i32> {
         "trap" => trap(sh, args, io),
         "getopts" => getopts(sh, args, io),
         "let" => {
+            let args = if args.first().is_some_and(|a| a == "--") { &args[1..] } else { args };
             let mut v = 0;
             if args.is_empty() {
                 sh.errmsg(io, "let: expression expected");
                 return Ok(1);
             }
             for a in args {
-                let res = crate::arith::eval(a, sh);
+                let res = crate::arith::eval_cmd(a, sh);
                 sh.flush_arith_warns(io);
                 match res {
                     Ok(x) => v = x,
-                    Err(e) => {
-                        if crate::arith::is_expr_err(&e) {
+                    Err((e, is_sub)) => {
+                        if !is_sub && crate::arith::is_expr_err(&e) {
                             sh.err_kv(io, "let", &(e));
                         } else {
                             sh.errmsg(io, &e);
                         }
                         if crate::arith::is_unbound(&e) {
                             return Err(crate::shell::Flow::Exit(sh.fatal_status()));
+                        }
+                        if is_sub && crate::arith::is_expr_err(&e) {
+                            return Err(crate::shell::Flow::IntArith(1));
                         }
                         return Ok(1);
                     }
@@ -278,7 +309,7 @@ pub fn run(sh: &mut Shell, argv: &[String], io: &Io) -> R<i32> {
         "dirs" => dirs_builtin(sh, args, io),
         "mapfile" | "readarray" => return mapfile(sh, args, io),
         "kill" => kill(sh, args, io),
-        "exec" => return sh.exec_builtin(argv, vec![], io),
+        "exec" => return sh.exec_builtin(argv, vec![], io, None),
         _ => 127,
     })
 }
@@ -533,34 +564,37 @@ fn dirs_builtin(sh: &mut Shell, args: &[String], io: &Io) -> i32 {
         return 0;
     }
     let full = dir_stack_entries(sh);
+    let mut out = String::new();
     if let Some((raw, from_top, n)) = offset {
         let Some(idx) = resolve_stack_index(from_top, n, full.len()) else {
             sh.err_kv2(io, "dirs", &(raw), "directory stack index out of range");
             return 1;
         };
         let disp = fmt_dir_entry(sh, &full[idx], long);
+        use std::fmt::Write as _;
         if verbose {
-            io.outf(format_args!("{:2}  {}\n", idx, disp));
+            let _ = writeln!(out, "{:2}  {}", idx, disp);
         } else {
-            io.outf(format_args!("{}\n", disp));
+            let _ = writeln!(out, "{}", disp);
         }
-        return 0;
+        return write_stdout(sh, "dirs", io, out.as_bytes());
     }
     if per_line {
+        use std::fmt::Write as _;
         for (i, d) in full.iter().enumerate() {
             let disp = fmt_dir_entry(sh, d, long);
             if verbose {
-                io.outf(format_args!("{:2}  {}\n", i, disp));
+                let _ = writeln!(out, "{:2}  {}", i, disp);
             } else {
-                io.outf(format_args!("{}\n", disp));
+                let _ = writeln!(out, "{}", disp);
             }
         }
     } else {
         let v: Vec<String> = full.iter().map(|d| fmt_dir_entry(sh, d, long)).collect();
-        io.out(&v.join(" "));
-        io.out("\n");
+        out.push_str(&v.join(" "));
+        out.push('\n');
     }
-    0
+    write_stdout(sh, "dirs", io, out.as_bytes())
 }
 
 // ------------------------------------------------------------------ echo
@@ -581,7 +615,7 @@ pub fn echo_direct(args: &[String], io: &Io) -> i32 {
     echo_impl(None, args, false, io)
 }
 
-fn echo_impl(sh: Option<&Shell>, args: &[String], init_esc: bool, io: &Io) -> i32 {
+pub fn echo_bytes(args: &[String], init_esc: bool) -> Vec<u8> {
     let mut newline = true;
     let mut esc = init_esc;
     let mut i = 0;
@@ -621,6 +655,11 @@ fn echo_impl(sh: Option<&Shell>, args: &[String], init_esc: bool, io: &Io) -> i3
     if newline && !stop {
         out.push(b'\n');
     }
+    out
+}
+
+fn echo_impl(sh: Option<&Shell>, args: &[String], init_esc: bool, io: &Io) -> i32 {
+    let out = echo_bytes(args, init_esc);
     if let Some(s) = sh {
         write_stdout(s, "echo", io, &out)
     } else if out.is_empty() || io.write(1, &out) {
@@ -630,28 +669,52 @@ fn echo_impl(sh: Option<&Shell>, args: &[String], init_esc: bool, io: &Io) -> i3
     }
 }
 
-fn push_char_raw(out: &mut Vec<u8>, c: char) {
+#[inline]
+fn push_unicode_char(out: &mut Vec<u8>, c: char) {
+    let mut tmp = [0u8; 4];
+    out.extend_from_slice(c.encode_utf8(&mut tmp).as_bytes());
+}
+
+/// Decode one encoded shell character at `cs[*i]` into raw bytes, advancing `*i` past
+/// a `RAW_BYTE_ESC + c` pair (emitting literal UTF-8 of `c`), an unescaped raw-byte sentinel
+/// (`U+10FF80..=U+10FFFF` -> `0x80..=0xFF`), or any normal Unicode scalar.
+#[inline]
+fn push_encoded_char_at(cs: &[char], i: &mut usize, out: &mut Vec<u8>) {
+    let c = cs[*i];
+    if c == crate::shell::RAW_BYTE_ESC {
+        if *i + 1 < cs.len() && (0x10FF7F..=0x10FFFF).contains(&(cs[*i + 1] as u32)) {
+            push_unicode_char(out, cs[*i + 1]);
+            *i += 2;
+        } else {
+            push_unicode_char(out, c);
+            *i += 1;
+        }
+        return;
+    }
     let u = c as u32;
     if (0x10FF80..=0x10FFFF).contains(&u) {
-        out.push((u - 0x10FF00) as u8);
+        out.push((u - crate::shell::RAW_BYTE_BASE) as u8);
     } else {
-        let mut tmp = [0u8; 4];
-        out.extend_from_slice(c.encode_utf8(&mut tmp).as_bytes());
+        push_unicode_char(out, c);
     }
+    *i += 1;
 }
 
 /// Byte-accurate backslash escapes for `echo -e`, `printf %b`, and `${v@E}`.
 /// `\xHH` and octal `\NNN` / `\0NNN` emit raw bytes; `\uXXXX` / `\UXXXXXXXX` emit UTF-8.
 /// `oct_mode`: 0 = `$'...'`/`@E` (`\ddd`), 1 = `echo -e` (`\0ddd`), 2 = `printf %b` (`\0ddd` or `\ddd`).
 pub fn interpret_escapes_bytes(s: &str, oct_mode: u8, allow_stop_c: bool) -> (Vec<u8>, bool) {
+    interpret_escapes_bytes_locale(s, oct_mode, allow_stop_c, false)
+}
+
+pub fn interpret_escapes_bytes_locale(s: &str, oct_mode: u8, allow_stop_c: bool, c_locale: bool) -> (Vec<u8>, bool) {
     let cs: Vec<char> = s.chars().collect();
     let mut out: Vec<u8> = Vec::with_capacity(s.len());
     let mut i = 0;
     while i < cs.len() {
         let c = cs[i];
         if c != '\\' || i + 1 >= cs.len() {
-            push_char_raw(&mut out, c);
-            i += 1;
+            push_encoded_char_at(&cs, &mut i, &mut out);
             continue;
         }
         let e = cs[i + 1];
@@ -712,24 +775,132 @@ pub fn interpret_escapes_bytes(s: &str, oct_mode: u8, allow_stop_c: bool) -> (Ve
                 }
                 if k == 0 {
                     out.push(b'\\');
-                    push_char_raw(&mut out, e);
+                    push_unicode_char(&mut out, e);
+                } else if c_locale && v >= 0x80 {
+                    use std::fmt::Write as _;
+                    let mut tmp = String::new();
+                    if e == 'u' {
+                        let _ = write!(tmp, "\\u{:04X}", v);
+                    } else {
+                        let _ = write!(tmp, "\\U{:08X}", v);
+                    }
+                    out.extend_from_slice(tmp.as_bytes());
                 } else {
-                    push_char_raw(&mut out, char::from_u32(v).unwrap_or('?'));
+                    push_unicode_char(&mut out, char::from_u32(v).unwrap_or('?'));
                 }
             }
-            other => {
+            _ => {
                 out.push(b'\\');
-                push_char_raw(&mut out, other);
+                i -= 1;
+                push_encoded_char_at(&cs, &mut i, &mut out);
             }
         }
     }
     (out, false)
 }
 
-/// Backslash escapes for `${v@E}`. Returns (encoded_text, saw \c).
-pub fn interpret_escapes(s: &str, echo_style: bool) -> (String, bool) {
-    let (bs, stop) = interpret_escapes_bytes(s, u8::from(echo_style), echo_style);
-    (crate::shell::encode_raw_bytes(&bs), stop)
+/// Backslash escapes for `${v@E}` using Bash ANSI-C `$'...'` rules (including `\"`, `\'`,
+/// `\?`, `\cX`, and NUL truncation).
+pub fn interpret_ansic_escapes(s: &str) -> String {
+    let cs: Vec<char> = s.chars().collect();
+    let mut out: Vec<u8> = Vec::with_capacity(s.len());
+    let mut i = 0;
+    while i < cs.len() {
+        if cs[i] != '\\' || i + 1 >= cs.len() {
+            push_encoded_char_at(&cs, &mut i, &mut out);
+            continue;
+        }
+        let e = cs[i + 1];
+        i += 2;
+        let byte_opt: Option<u8> = match e {
+            'a' => Some(0x07),
+            'b' => Some(0x08),
+            'e' | 'E' => Some(0x1b),
+            'f' => Some(0x0c),
+            'n' => Some(b'\n'),
+            'r' => Some(b'\r'),
+            't' => Some(b'\t'),
+            'v' => Some(0x0b),
+            '\\' => Some(b'\\'),
+            '\'' => Some(b'\''),
+            '"' => Some(b'"'),
+            '?' => Some(b'?'),
+            'c' => {
+                if i < cs.len() {
+                    let ch = cs[i];
+                    i += 1;
+                    let b = if ch == '?' {
+                        0x7f
+                    } else if ch.is_ascii() {
+                        (ch.to_ascii_uppercase() as u8) & 0x1f
+                    } else {
+                        (ch as u32 & 0x1f) as u8
+                    };
+                    Some(b)
+                } else {
+                    out.extend_from_slice(b"\\c");
+                    None
+                }
+            }
+            '0'..='7' => {
+                let mut v = e.to_digit(8).unwrap();
+                let mut k = 1;
+                while k < 3 && i < cs.len() && cs[i].is_digit(8) {
+                    v = v * 8 + cs[i].to_digit(8).unwrap();
+                    i += 1;
+                    k += 1;
+                }
+                Some((v & 0xff) as u8)
+            }
+            'x' => {
+                let mut v = 0u32;
+                let mut k = 0;
+                while k < 2 && i < cs.len() && cs[i].is_ascii_hexdigit() {
+                    v = v * 16 + cs[i].to_digit(16).unwrap();
+                    i += 1;
+                    k += 1;
+                }
+                if k == 0 {
+                    out.extend_from_slice(b"\\x");
+                    None
+                } else {
+                    Some((v & 0xff) as u8)
+                }
+            }
+            'u' | 'U' => {
+                let max = if e == 'u' { 4 } else { 8 };
+                let mut v = 0u32;
+                let mut k = 0;
+                while k < max && i < cs.len() && cs[i].is_ascii_hexdigit() {
+                    v = v * 16 + cs[i].to_digit(16).unwrap();
+                    i += 1;
+                    k += 1;
+                }
+                if k == 0 {
+                    out.push(b'\\');
+                    push_unicode_char(&mut out, e);
+                } else if v == 0 {
+                    break;
+                } else {
+                    push_unicode_char(&mut out, char::from_u32(v).unwrap_or('?'));
+                }
+                None
+            }
+            _ => {
+                out.push(b'\\');
+                i -= 1;
+                push_encoded_char_at(&cs, &mut i, &mut out);
+                None
+            }
+        };
+        if let Some(b) = byte_opt {
+            if b == 0 {
+                break;
+            }
+            out.push(b);
+        }
+    }
+    crate::shell::encode_raw_bytes(&out)
 }
 
 /// Parse and apply a POSIX symbolic mode string (`[ugoa]*([+-=][rwxXstugo]*)+`, comma-separated).
@@ -1071,9 +1242,196 @@ fn ulimit_builtin(sh: &mut Shell, args: &[String], io: &Io) -> i32 {
 
 // ---------------------------------------------------------------- printf
 
+/// In-memory `printf` capture for pure command substitutions `$(printf fmt args...)` (no `-v`, no `%n`).
+/// Returns `None` if `-v`, `%n`, or an invalid option is present (caller falls back to full subshell).
+pub fn printf_capture(sh: &mut Shell, args: &[String], io: &Io) -> Option<(Vec<u8>, i32)> {
+    let mut args = args;
+    while let Some(a) = args.first().map(|s| s.as_str()) {
+        if a == "--" {
+            args = &args[1..];
+            break;
+        }
+        if !a.starts_with('-') || a.len() == 1 {
+            break;
+        }
+        return None;
+    }
+    if args.is_empty() {
+        return None;
+    }
+    // `%n` mutates a shell variable; never run that on the parent shell.
+    let fb = args[0].as_bytes();
+    let mut p = 0;
+    while p < fb.len() {
+        if fb[p] == b'\\' {
+            p += 2;
+            continue;
+        }
+        if fb[p] == b'%' {
+            p += 1;
+            if p < fb.len() && fb[p] == b'%' {
+                p += 1;
+                continue;
+            }
+            while p < fb.len() && matches!(fb[p], b'-' | b'+' | b' ' | b'#' | b'0' | b'\'' | b'1'..=b'9' | b'.' | b'*' | b'h' | b'l' | b'L' | b'j' | b'z' | b't') {
+                p += 1;
+            }
+            if p < fb.len() && fb[p] == b'(' {
+                if let Some(rel) = fb[p..].iter().position(|&c| c == b')') {
+                    p += rel + 1;
+                }
+            }
+            if p < fb.len() && fb[p] == b'n' {
+                return None;
+            }
+        }
+        p += 1;
+    }
+    let (out, st, errs) = format_printf_bytes(sh, &args[0], &args[1..]);
+    for e in errs {
+        sh.err_kv(io, "printf", &(e));
+    }
+    Some((out, st))
+}
+
+struct FastPrintfBuf<'a> {
+    stack: &'a mut [u8; 256],
+    len: usize,
+    spill: Option<Vec<u8>>,
+}
+
+impl<'a> FastPrintfBuf<'a> {
+    #[inline]
+    fn new(stack: &'a mut [u8; 256]) -> Self {
+        Self { stack, len: 0, spill: None }
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn spill_grow(&mut self, extra: usize) -> &mut Vec<u8> {
+        let len = self.len;
+        let stack = &self.stack[..len];
+        self.spill.get_or_insert_with(|| {
+            let mut v = Vec::with_capacity((len + extra).max(512));
+            v.extend_from_slice(stack);
+            v
+        })
+    }
+
+    #[inline]
+    fn push(&mut self, b: u8) {
+        if let Some(ref mut v) = self.spill {
+            v.push(b);
+        } else if self.len < self.stack.len() {
+            self.stack[self.len] = b;
+            self.len += 1;
+        } else {
+            self.spill_grow(1).push(b);
+        }
+    }
+
+    #[inline]
+    fn extend_from_slice(&mut self, s: &[u8]) {
+        if let Some(ref mut v) = self.spill {
+            v.extend_from_slice(s);
+        } else if self.len + s.len() <= self.stack.len() {
+            self.stack[self.len..self.len + s.len()].copy_from_slice(s);
+            self.len += s.len();
+        } else {
+            self.spill_grow(s.len()).extend_from_slice(s);
+        }
+    }
+
+    #[inline]
+    fn push_repeat(&mut self, n: usize, b: u8) {
+        if n == 0 {
+            return;
+        }
+        if let Some(ref mut v) = self.spill {
+            v.resize(v.len() + n, b);
+        } else if self.len + n <= self.stack.len() {
+            self.stack[self.len..self.len + n].fill(b);
+            self.len += n;
+        } else {
+            let v = self.spill_grow(n);
+            v.resize(v.len() + n, b);
+        }
+    }
+
+    #[inline]
+    fn as_slice(&self) -> &[u8] {
+        match &self.spill {
+            Some(v) => v.as_slice(),
+            None => &self.stack[..self.len],
+        }
+    }
+
+    fn into_vec(self) -> Vec<u8> {
+        match self.spill {
+            Some(v) => v,
+            None => self.stack[..self.len].to_vec(),
+        }
+    }
+}
+
+/// Zero-allocation, zero-TLS fast path for `printf -v VAR FMT args...` on plain ASCII formats and scalar vars.
+/// Returns `true` if handled completely (status 0), `false` to fall back to general `printf_builtin`.
+pub fn printf_v_fast(sh: &mut Shell, var: &str, fmt: &str, args: &[&str]) -> bool {
+    if var.is_empty() || var.contains('[') || !crate::parser::is_name(var) {
+        return false;
+    }
+    if var.len() >= 4
+        && matches!(var.as_bytes()[0], b'B' | b'F' | b'O' | b'P' | b'R' | b'S')
+        && matches!(
+            var,
+            "PATH" | "PIPESTATUS" | "RANDOM" | "OPTIND" | "SECONDS" | "SHELLOPTS" | "BASHOPTS" | "FUNCNEST"
+        )
+    {
+        return false;
+    }
+    let mut stack = [0u8; 256];
+    let mut out = FastPrintfBuf::new(&mut stack);
+    if !try_format_printf_fast_into(fmt, args, &mut out) {
+        return false;
+    }
+    let bytes = out.as_slice();
+    if memchr::memchr(0, bytes).is_some() {
+        return false;
+    }
+    let Ok(s_utf8) = std::str::from_utf8(bytes) else {
+        return false;
+    };
+    if !sh.has_nref {
+        let allexport = sh.opts.allexport;
+        if let Some(v) = sh.lookup_mut_raw(var) {
+            if !v.readonly && !v.integer && v.case == 0 {
+                match &mut v.val {
+                    Value::Str(dst) => {
+                        dst.clear();
+                        dst.push_str(s_utf8);
+                        v.unset = false;
+                        v.exported |= allexport;
+                        return true;
+                    }
+                    Value::Int(_) => {
+                        v.val = Value::Str(s_utf8.to_owned());
+                        v.unset = false;
+                        v.exported |= allexport;
+                        return true;
+                    }
+                    _ => return false,
+                }
+            }
+            return false;
+        }
+        return sh.set_var(var, s_utf8.to_owned()).is_ok();
+    }
+    false
+}
+
 fn printf_builtin(sh: &mut Shell, args: &[String], io: &Io) -> R<i32> {
     let mut args = args;
-    let mut var = None;
+    let mut var: Option<&str> = None;
     while let Some(a) = args.first().map(|s| s.as_str()) {
         if a == "--" {
             args = &args[1..];
@@ -1088,10 +1446,10 @@ fn printf_builtin(sh: &mut Shell, args: &[String], io: &Io) -> R<i32> {
                 sh.errmsg(io, "printf: usage: printf [-v var] format [arguments]");
                 return Ok(2);
             }
-            var = Some(args[1].clone());
+            var = Some(args[1].as_str());
             args = &args[2..];
         } else if let Some(rest) = a.strip_prefix("-v") {
-            var = Some(rest.to_string());
+            var = Some(rest);
             args = &args[1..];
         } else {
             let bad = a.chars().nth(1).unwrap_or('?');
@@ -1104,6 +1462,17 @@ fn printf_builtin(sh: &mut Shell, args: &[String], io: &Io) -> R<i32> {
         sh.errmsg(io, "printf: usage: printf [-v var] format [arguments]");
         return Ok(2);
     }
+    if let Some(vname) = var {
+        if args.len() <= 17 {
+            let mut refs = [""; 16];
+            for (i, a) in args[1..].iter().enumerate() {
+                refs[i] = a.as_str();
+            }
+            if printf_v_fast(sh, vname, &args[0], &refs[..args.len() - 1]) {
+                return Ok(0);
+            }
+        }
+    }
     let (out, st, errs) = format_printf_bytes(sh, &args[0], &args[1..]);
     for e in errs {
         sh.err_kv(io, "printf", &(e));
@@ -1115,7 +1484,7 @@ fn printf_builtin(sh: &mut Shell, args: &[String], io: &Io) -> R<i32> {
             let out_str = crate::shell::encode_raw_bytes(truncated);
             // `printf -v 'a[SUB]'`: SUB is evaluated like an assignment's; an error fails the
             // command instead of writing to element 0 or using the raw text as a key
-            let r = match sh.elem_target(&v, io)? {
+            let r = match sh.elem_target(v, io)? {
                 Ok(crate::expand::ElemTarget::Var(n)) => sh.set_var(&n, out_str),
                 Ok(crate::expand::ElemTarget::Elem(n, k, i)) => sh.set_elem(&n, &k, i, out_str),
                 Ok(crate::expand::ElemTarget::All) => Err(format!("{}: bad array subscript", v)),
@@ -1136,6 +1505,23 @@ fn printf_builtin(sh: &mut Shell, args: &[String], io: &Io) -> R<i32> {
         None => return Ok(st | write_stdout(sh, "printf", io, &out)),
     }
     Ok(st)
+}
+
+#[cold]
+#[inline(never)]
+fn printf_is_comma_dec(sh: &Shell) -> bool {
+    for k in ["LC_ALL", "LC_NUMERIC", "LANG"] {
+        if let Some(v) = sh.lookup(k) {
+            if !v.unset {
+                if let Value::Str(s) = &v.val {
+                    if !s.is_empty() {
+                        return crate::applets::text::is_comma_decimal_locale(Some(s.as_str()));
+                    }
+                }
+            }
+        }
+    }
+    false
 }
 
 #[cold]
@@ -1166,7 +1552,19 @@ fn char_const_val(a: &str, sh: &Shell, c_locale: &mut Option<bool>) -> Option<u6
         let raw = crate::shell::decode_raw_bytes(rest);
         Some(raw.first().copied().unwrap_or(0) as u64)
     } else {
-        Some(rest.chars().next().map_or(0, |c| c as u32 as u64))
+        let mut it = rest.chars();
+        let val = match it.next() {
+            None => 0u64,
+            Some(c) if c == crate::shell::RAW_BYTE_ESC => match it.next() {
+                Some(nx) if (0x10FF7F..=0x10FFFF).contains(&(nx as u32)) => nx as u32 as u64,
+                _ => c as u32 as u64,
+            },
+            Some(c) if (0x10FF80..=0x10FFFF).contains(&(c as u32)) => {
+                (c as u32 - crate::shell::RAW_BYTE_BASE) as u64
+            }
+            Some(c) => c as u32 as u64,
+        };
+        Some(val)
     }
 }
 
@@ -1252,7 +1650,7 @@ fn parse_int_arg(a: &str, sh: &Shell, c_locale: &mut Option<bool>, errs: &mut Ve
     if out_of_range {
         errs.push(format!("warning: {}: Numerical result out of range", a));
     }
-    (val, true)
+    (val, !out_of_range)
 }
 
 fn parse_uint_arg(a: &str, sh: &Shell, c_locale: &mut Option<bool>, errs: &mut Vec<String>) -> (u64, bool) {
@@ -1288,12 +1686,16 @@ fn parse_uint_arg(a: &str, sh: &Shell, c_locale: &mut Option<bool>, errs: &mut V
     if out_of_range {
         errs.push(format!("warning: {}: Numerical result out of range", a));
     }
-    (val, true)
+    (val, !out_of_range)
 }
 
 /// Parse a C hexadecimal floating-point prefix (`[+-]?0[xX]([0-9a-fA-F]+(\.[0-9a-fA-F]*)?|\.[0-9a-fA-F]+)([pP][+-]?\d+)?`).
 /// Returns `(value, bytes_consumed)`.
 pub fn parse_hex_float_prefix(s: &str) -> Option<(f64, usize)> {
+    parse_hex_float_prefix_dec(s, b'.')
+}
+
+fn parse_hex_float_prefix_dec(s: &str, dec_byte: u8) -> Option<(f64, usize)> {
     let b = s.as_bytes();
     let mut i = 0;
     let mut neg = false;
@@ -1338,7 +1740,7 @@ pub fn parse_hex_float_prefix(s: &str) -> Option<(f64, usize)> {
         push_nibble(d, false);
         i += 1;
     }
-    if i < b.len() && b[i] == b'.' {
+    if i < b.len() && b[i] == dec_byte {
         i += 1;
         while i < b.len() && b[i].is_ascii_hexdigit() {
             any_digit = true;
@@ -1402,8 +1804,8 @@ pub fn parse_hex_float_prefix(s: &str) -> Option<(f64, usize)> {
 }
 
 /// Scan longest valid C `strtod` floating-point prefix. Returns `(value, bytes_consumed)`.
-fn scan_c_float_prefix(s: &str) -> Option<(f64, usize)> {
-    if let Some(res) = parse_hex_float_prefix(s) {
+fn scan_c_float_prefix_dec(s: &str, dec_byte: u8) -> Option<(f64, usize)> {
+    if let Some(res) = parse_hex_float_prefix_dec(s, dec_byte) {
         return Some(res);
     }
     let b = s.as_bytes();
@@ -1441,7 +1843,7 @@ fn scan_c_float_prefix(s: &str) -> Option<(f64, usize)> {
     }
     let int_digits = i > dstart;
     let mut frac_digits = false;
-    if i < b.len() && b[i] == b'.' {
+    if i < b.len() && b[i] == dec_byte {
         i += 1;
         let fstart = i;
         while i < b.len() && b[i].is_ascii_digit() {
@@ -1466,11 +1868,93 @@ fn scan_c_float_prefix(s: &str) -> Option<(f64, usize)> {
             i = save;
         }
     }
-    let val = s[..i].parse::<f64>().ok()?;
+    let val = if dec_byte == b'.' {
+        s[..i].parse::<f64>().ok()?
+    } else {
+        let norm = s[..i].replace(dec_byte as char, ".");
+        norm.parse::<f64>().ok()?
+    };
     Some((val, i))
 }
 
-fn parse_float_arg(a: &str, sh: &Shell, c_locale: &mut Option<bool>, errs: &mut Vec<String>) -> (f64, bool) {
+fn try_format_exact_dec_f(a: &str, prec: usize, alt: bool, comma_dec: bool) -> Option<(bool, String)> {
+    let t = a.trim_start_matches(|c: char| c.is_ascii_whitespace());
+    let (neg, rest) = if let Some(r) = t.strip_prefix('-') {
+        (true, r)
+    } else if let Some(r) = t.strip_prefix('+') {
+        (false, r)
+    } else {
+        (false, t)
+    };
+    if rest.is_empty() {
+        return None;
+    }
+    let dec_ch = if comma_dec { ',' } else { '.' };
+    let (int_s, frac_s) = match rest.split_once(dec_ch) {
+        Some((i, f)) => (i, f),
+        None => (rest, ""),
+    };
+    if int_s.is_empty() && frac_s.is_empty() {
+        return None;
+    }
+    if !int_s.bytes().all(|b| b.is_ascii_digit()) || !frac_s.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let int_trimmed = int_s.trim_start_matches('0');
+    let int_val: u64 = if int_trimmed.is_empty() {
+        0
+    } else {
+        int_trimmed.parse::<u64>().ok()?
+    };
+    let frac_trimmed = frac_s.trim_end_matches('0');
+    // Only engage above f64 exact-integer precision (2^53) where x86_64 80-bit long double
+    // stays exact up to u64::MAX (~19-20 decimal digits).
+    if int_val < (1u64 << 53) || (int_val == (1u64 << 53) && frac_trimmed.is_empty()) {
+        return None;
+    }
+    if !frac_trimmed.is_empty() && int_trimmed.len() + frac_trimmed.len() > 19 {
+        return None;
+    }
+    let fb = frac_s.as_bytes();
+    let mut carry = false;
+    let mut kept: Vec<u8> = Vec::with_capacity(prec);
+    if prec < fb.len() {
+        kept.extend_from_slice(&fb[..prec]);
+        let next_d = fb[prec] - b'0';
+        let rest_nz = fb[prec + 1..].iter().any(|&b| b != b'0');
+        let last_odd = if prec > 0 {
+            ((kept[prec - 1] - b'0') & 1) == 1
+        } else {
+            (int_val & 1) == 1
+        };
+        if next_d > 5 || (next_d == 5 && (rest_nz || last_odd)) {
+            carry = true;
+            for d in kept.iter_mut().rev() {
+                if *d < b'9' {
+                    *d += 1;
+                    carry = false;
+                    break;
+                } else {
+                    *d = b'0';
+                }
+            }
+        }
+    } else {
+        kept.extend_from_slice(fb);
+        kept.resize(prec, b'0');
+    }
+    let iv = if carry { int_val.checked_add(1)? } else { int_val };
+    let mut s = iv.to_string();
+    if prec > 0 {
+        s.push('.');
+        s.push_str(std::str::from_utf8(&kept).ok()?);
+    } else if alt {
+        s.push('.');
+    }
+    Some((neg, s))
+}
+
+fn parse_float_arg(a: &str, sh: &Shell, c_locale: &mut Option<bool>, comma_dec: bool, errs: &mut Vec<String>) -> (f64, bool) {
     if let Some(v) = char_const_val(a, sh, c_locale) {
         return (v as f64, true);
     }
@@ -1479,7 +1963,7 @@ fn parse_float_arg(a: &str, sh: &Shell, c_locale: &mut Option<bool>, errs: &mut 
         errs.push(format!("{}: invalid number", a));
         return (0.0, false);
     }
-    match scan_c_float_prefix(t) {
+    match scan_c_float_prefix_dec(t, if comma_dec { b',' } else { b'.' }) {
         Some((v, n)) if n == t.len() => (v, true),
         Some((v, _)) => {
             errs.push(format!("{}: invalid number", a));
@@ -1492,7 +1976,7 @@ fn parse_float_arg(a: &str, sh: &Shell, c_locale: &mut Option<bool>, errs: &mut 
     }
 }
 
-pub fn c_exp(v: f64, prec: usize, upper: bool) -> String {
+pub fn c_exp(v: f64, prec: usize, upper: bool, alt: bool) -> String {
     if v.is_nan() {
         return if upper { "NAN" } else { "nan" }.into();
     }
@@ -1502,14 +1986,16 @@ pub fn c_exp(v: f64, prec: usize, upper: bool) -> String {
     let prec = prec.min(1024);
     if v == 0.0 {
         let m = format!("{:.*}", prec, 0.0);
-        return format!("{}{}+00", m, if upper { 'E' } else { 'e' });
+        let dot = if alt && prec == 0 { "." } else { "" };
+        return format!("{}{}{}+00", m, dot, if upper { 'E' } else { 'e' });
     }
     let s = format!("{:.*e}", prec, v);
     let Some((m, e)) = s.split_once('e') else {
         return s;
     };
     let ev: i32 = e.parse().unwrap_or(0);
-    format!("{}{}{}{:02}", m, if upper { 'E' } else { 'e' }, if ev < 0 { '-' } else { '+' }, ev.unsigned_abs())
+    let dot = if alt && prec == 0 && !m.contains('.') { "." } else { "" };
+    format!("{}{}{}{}{:02}", m, dot, if upper { 'E' } else { 'e' }, if ev < 0 { '-' } else { '+' }, ev.unsigned_abs())
 }
 
 pub fn c_general(v: f64, prec: usize, upper: bool, alt: bool) -> String {
@@ -1521,6 +2007,14 @@ pub fn c_general(v: f64, prec: usize, upper: bool, alt: bool) -> String {
     }
     let p = if prec == 0 { 1 } else { prec.min(1024) };
     if v == 0.0 {
+        if alt {
+            let mut s = String::with_capacity(p + 1);
+            s.push_str("0.");
+            for _ in 1..p {
+                s.push('0');
+            }
+            return s;
+        }
         return "0".into();
     }
     let exp = v.abs().log10().floor() as i32;
@@ -1528,9 +2022,13 @@ pub fn c_general(v: f64, prec: usize, upper: bool, alt: bool) -> String {
     let es = format!("{:.*e}", p - 1, v);
     let exp = es.split_once('e').map(|(_, e)| e.parse::<i32>().unwrap_or(exp)).unwrap_or(exp);
     let mut s = if exp < -4 || exp >= p as i32 {
-        c_exp(v, p - 1, upper)
+        c_exp(v, p - 1, upper, alt)
     } else {
-        format!("{:.*}", (p as i32 - 1 - exp).max(0) as usize, v)
+        let mut f = format!("{:.*}", (p as i32 - 1 - exp).max(0) as usize, v);
+        if alt && !f.contains('.') {
+            f.push('.');
+        }
+        f
     };
     if !alt {
         if let Some(epos) = s.find(['e', 'E']) {
@@ -1547,6 +2045,18 @@ pub fn c_general(v: f64, prec: usize, upper: bool, alt: bool) -> String {
 #[cold]
 #[inline(never)]
 pub fn c_hex_float(v: f64, prec: Option<usize>, upper: bool, alt: bool) -> String {
+    c_hex_float_inner(v, prec, upper, alt, cfg!(all(target_os = "linux", target_arch = "x86_64")))
+}
+
+#[cold]
+#[inline(never)]
+pub fn c_hex_float_f64(v: f64, prec: Option<usize>, upper: bool, alt: bool) -> String {
+    c_hex_float_inner(v, prec, upper, alt, false)
+}
+
+#[cold]
+#[inline(never)]
+fn c_hex_float_inner(v: f64, prec: Option<usize>, upper: bool, alt: bool, x87_ld: bool) -> String {
     let hex_digits = if upper { b"0123456789ABCDEF" } else { b"0123456789abcdef" };
     let px = if upper { "0X" } else { "0x" };
     let pp = if upper { 'P' } else { 'p' };
@@ -1568,7 +2078,6 @@ pub fn c_hex_float(v: f64, prec: Option<usize>, upper: bool, alt: bool) -> Strin
     let bits = v.to_bits();
     let exp_bits = ((bits >> 52) & 0x7ff) as i32;
     let frac_bits = bits & ((1u64 << 52) - 1);
-    #[allow(unused_mut)]
     let (mut exp, mut sig) = if exp_bits == 0 {
         let mut s = frac_bits;
         let mut e = -1022i32;
@@ -1581,8 +2090,7 @@ pub fn c_hex_float(v: f64, prec: Option<usize>, upper: bool, alt: bool) -> Strin
         (exp_bits - 1023, (1u64 << 52) | frac_bits)
     };
     // On Linux x86_64, bash's printf uses 80-bit long double where the leading hex digit is 8..f.
-    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
-    {
+    if x87_ld {
         sig <<= 3;
         exp -= 3;
     }
@@ -1644,11 +2152,6 @@ pub fn c_hex_float(v: f64, prec: Option<usize>, upper: bool, alt: bool) -> Strin
     s
 }
 
-/// strftime for printf `%(fmt)T`, in UTC.
-pub fn strftime_utc(fmt: &str, t: i64) -> String {
-    crate::applets::sys_ops::format_date(fmt, t, 0, 0, "UTC")
-}
-
 pub fn shell_quote(s: &str) -> String {
     shell_quote_locale(s, false)
 }
@@ -1703,10 +2206,305 @@ pub fn shell_quote_locale(s: &str, c_locale: bool) -> String {
     o
 }
 
+/// Single-pass ASCII fast path for `printf`: handles plain literals, `\n`/`\t`/`\r`/`\\`, `%%`,
+/// `%[-][width][.prec]s`, `%[-][width]c`, `%[-+ 0][width][.prec][diu]`, and `%[-#0][width][.prec][xXo]`
+/// with plain decimal arguments. Returns `false` to fall back to the full general `format_printf_bytes`.
+fn try_format_printf_fast_into(fmt: &str, args: &[&str], out: &mut FastPrintfBuf<'_>) -> bool {
+    if !fmt.is_ascii() {
+        return false;
+    }
+    let fb = fmt.as_bytes();
+    let mut ai = 0usize;
+    loop {
+        let start_ai = ai;
+        let mut has_spec = false;
+        let mut i = 0usize;
+        while i < fb.len() {
+            let b = fb[i];
+            if b == b'\\' {
+                i += 1;
+                if i >= fb.len() {
+                    return false;
+                }
+                let esc = match fb[i] {
+                    b'n' => b'\n',
+                    b't' => b'\t',
+                    b'r' => b'\r',
+                    b'\\' => b'\\',
+                    _ => return false,
+                };
+                out.push(esc);
+                i += 1;
+                continue;
+            }
+            if b != b'%' {
+                let st = i;
+                i += 1;
+                while i < fb.len() && fb[i] != b'%' && fb[i] != b'\\' {
+                    i += 1;
+                }
+                out.extend_from_slice(&fb[st..i]);
+                continue;
+            }
+            i += 1;
+            if i >= fb.len() {
+                return false;
+            }
+            if fb[i] == b'%' {
+                out.push(b'%');
+                i += 1;
+                continue;
+            }
+            let (mut left, mut plus, mut space, mut zero, mut alt) = (false, false, false, false, false);
+            while i < fb.len() && matches!(fb[i], b'-' | b'+' | b' ' | b'0' | b'#') {
+                match fb[i] {
+                    b'-' => left = true,
+                    b'+' => plus = true,
+                    b' ' => space = true,
+                    b'0' => zero = true,
+                    _ => alt = true,
+                }
+                i += 1;
+            }
+            let ws = i;
+            let mut width = 0usize;
+            while i < fb.len() && fb[i].is_ascii_digit() {
+                width = width * 10 + (fb[i] - b'0') as usize;
+                i += 1;
+            }
+            if i - ws > 4 {
+                return false;
+            }
+            let mut prec: Option<usize> = None;
+            if i < fb.len() && fb[i] == b'.' {
+                i += 1;
+                let ps = i;
+                let mut pv = 0usize;
+                while i < fb.len() && fb[i].is_ascii_digit() {
+                    pv = pv * 10 + (fb[i] - b'0') as usize;
+                    i += 1;
+                }
+                if i - ps > 4 {
+                    return false;
+                }
+                if i < fb.len() && fb[i] == b'*' {
+                    return false;
+                }
+                prec = Some(pv);
+            }
+            if i >= fb.len() {
+                return false;
+            }
+            let conv = fb[i];
+            i += 1;
+            has_spec = true;
+            let arg = args.get(ai).copied();
+            ai += 1;
+            match conv {
+                b's' => {
+                    if zero || plus || space || alt {
+                        return false;
+                    }
+                    let s = arg.unwrap_or("");
+                    if !s.is_ascii() {
+                        return false;
+                    }
+                    let sb = match prec {
+                        Some(p) => &s.as_bytes()[..s.len().min(p)],
+                        None => s.as_bytes(),
+                    };
+                    let pad = width.saturating_sub(sb.len());
+                    if !left {
+                        out.push_repeat(pad, b' ');
+                    }
+                    out.extend_from_slice(sb);
+                    if left {
+                        out.push_repeat(pad, b' ');
+                    }
+                }
+                b'c' => {
+                    if zero || plus || space || alt || prec.is_some() {
+                        return false;
+                    }
+                    let s = arg.unwrap_or("");
+                    if s.is_empty() || !s.is_ascii() {
+                        return false;
+                    }
+                    let pad = width.saturating_sub(1);
+                    if !left {
+                        out.push_repeat(pad, b' ');
+                    }
+                    out.push(s.as_bytes()[0]);
+                    if left {
+                        out.push_repeat(pad, b' ');
+                    }
+                }
+                b'd' | b'i' | b'u' => {
+                    if alt {
+                        return false;
+                    }
+                    let s = arg.unwrap_or("0");
+                    if s.is_empty() {
+                        return false;
+                    }
+                    let sb = s.as_bytes();
+                    let (neg, mut digs) = if sb[0] == b'-' {
+                        if conv == b'u' {
+                            return false;
+                        }
+                        (true, &sb[1..])
+                    } else {
+                        (false, sb)
+                    };
+                    // Reject -0, leading zeros (octal), whitespace, +, hex, or >18 digits -> general path.
+                    if digs.is_empty()
+                        || digs.len() > 18
+                        || (neg && digs == b"0")
+                        || (digs.len() > 1 && digs[0] == b'0')
+                        || !digs.iter().all(|b| b.is_ascii_digit())
+                    {
+                        return false;
+                    }
+                    if prec == Some(0) && digs == b"0" {
+                        digs = b"";
+                    }
+                    let prec_zeros = prec.map_or(0, |p| p.saturating_sub(digs.len()));
+                    let sign: Option<u8> = if neg {
+                        Some(b'-')
+                    } else if conv != b'u' && plus {
+                        Some(b'+')
+                    } else if conv != b'u' && space {
+                        Some(b' ')
+                    } else {
+                        None
+                    };
+                    let body_len = usize::from(sign.is_some()) + prec_zeros + digs.len();
+                    let pad = width.saturating_sub(body_len);
+                    let zero_pad = zero && !left && prec.is_none();
+                    if !left && !zero_pad {
+                        out.push_repeat(pad, b' ');
+                    }
+                    if let Some(sg) = sign {
+                        out.push(sg);
+                    }
+                    if zero_pad {
+                        out.push_repeat(pad, b'0');
+                    }
+                    out.push_repeat(prec_zeros, b'0');
+                    out.extend_from_slice(digs);
+                    if left {
+                        out.push_repeat(pad, b' ');
+                    }
+                }
+                b'x' | b'X' | b'o' => {
+                    if plus || space {
+                        return false;
+                    }
+                    let s = arg.unwrap_or("0");
+                    let sb = s.as_bytes();
+                    if sb.is_empty()
+                        || sb.len() > 18
+                        || (sb.len() > 1 && sb[0] == b'0')
+                        || !sb.iter().all(|b| b.is_ascii_digit())
+                    {
+                        return false;
+                    }
+                    let mut v: u64 = 0;
+                    for &d in sb {
+                        v = v * 10 + (d - b'0') as u64;
+                    }
+                    let mut tmp = [0u8; 24];
+                    let mut pos = tmp.len();
+                    if !(v == 0 && prec == Some(0)) {
+                        if conv == b'o' {
+                            let mut x = v;
+                            loop {
+                                pos -= 1;
+                                tmp[pos] = b'0' + (x & 7) as u8;
+                                x >>= 3;
+                                if x == 0 {
+                                    break;
+                                }
+                            }
+                        } else {
+                            let hex = if conv == b'X' { b"0123456789ABCDEF" } else { b"0123456789abcdef" };
+                            let mut x = v;
+                            loop {
+                                pos -= 1;
+                                tmp[pos] = hex[(x & 15) as usize];
+                                x >>= 4;
+                                if x == 0 {
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                    let digs = &tmp[pos..];
+                    let mut prec_zeros = prec.map_or(0, |p| p.saturating_sub(digs.len()));
+                    if alt && conv == b'o' && prec_zeros == 0 && digs.first() != Some(&b'0') {
+                        prec_zeros = 1;
+                    }
+                    let alt_prefix: &[u8] = if alt && v != 0 {
+                        match conv {
+                            b'x' => b"0x",
+                            b'X' => b"0X",
+                            _ => b"",
+                        }
+                    } else {
+                        b""
+                    };
+                    let body_len = alt_prefix.len() + prec_zeros + digs.len();
+                    let pad = width.saturating_sub(body_len);
+                    let zero_pad = zero && !left && prec.is_none();
+                    if !left && !zero_pad {
+                        out.push_repeat(pad, b' ');
+                    }
+                    if !alt_prefix.is_empty() {
+                        out.extend_from_slice(alt_prefix);
+                    }
+                    if zero_pad {
+                        out.push_repeat(pad, b'0');
+                    }
+                    out.push_repeat(prec_zeros, b'0');
+                    out.extend_from_slice(digs);
+                    if left {
+                        out.push_repeat(pad, b' ');
+                    }
+                }
+                _ => return false,
+            }
+        }
+        if !has_spec || ai >= args.len() || ai == start_ai {
+            break;
+        }
+    }
+    true
+}
+
+fn try_format_printf_fast(fmt: &str, args: &[String]) -> Option<Vec<u8>> {
+    let mut stack = [0u8; 256];
+    let mut out = FastPrintfBuf::new(&mut stack);
+    let ok = if args.len() <= 16 {
+        let mut refs = [""; 16];
+        for (i, a) in args.iter().enumerate() {
+            refs[i] = a.as_str();
+        }
+        try_format_printf_fast_into(fmt, &refs[..args.len()], &mut out)
+    } else {
+        let refs: Vec<&str> = args.iter().map(String::as_str).collect();
+        try_format_printf_fast_into(fmt, &refs, &mut out)
+    };
+    if ok { Some(out.into_vec()) } else { None }
+}
+
 /// Byte-accurate printf formatter. Returns (raw output bytes, status, error messages).
 fn format_printf_bytes(sh: &mut Shell, fmt: &str, args: &[String]) -> (Vec<u8>, i32, Vec<String>) {
+    if let Some(fast) = try_format_printf_fast(fmt, args) {
+        return (fast, 0, Vec::new());
+    }
     let f: Vec<char> = fmt.chars().collect();
     let mut c_locale: Option<bool> = None;
+    let mut comma_dec: Option<bool> = None;
     let mut out: Vec<u8> = Vec::new();
     let mut ai = 0usize;
     let mut st = 0;
@@ -1769,28 +2567,47 @@ fn format_printf_bytes(sh: &mut Shell, fmt: &str, args: &[String]) -> (Vec<u8>, 
                             k += 1;
                         }
                         if k > 0 {
-                            push_char_raw(&mut out, char::from_u32(v).unwrap_or('?'));
+                            let is_c = *c_locale.get_or_insert_with(|| printf_is_c_locale(sh));
+                            if is_c && v >= 0x80 {
+                                use std::fmt::Write as _;
+                                let mut tmp = String::new();
+                                if f[j] == 'u' {
+                                    let _ = write!(tmp, "\\u{:04X}", v);
+                                } else {
+                                    let _ = write!(tmp, "\\U{:08X}", v);
+                                }
+                                out.extend_from_slice(tmp.as_bytes());
+                            } else {
+                                push_unicode_char(&mut out, char::from_u32(v).unwrap_or('?'));
+                            }
                             i = p;
                         } else {
                             errs.push(format!("missing unicode digit for \\{}", f[j]));
                             out.push(b'\\');
-                            push_char_raw(&mut out, f[j]);
+                            push_unicode_char(&mut out, f[j]);
                             i += 2;
                         }
                         continue;
                     }
+                    'n' => { out.push(b'\n'); i += 2; continue; }
+                    't' => { out.push(b'\t'); i += 2; continue; }
+                    'r' => { out.push(b'\r'); i += 2; continue; }
+                    'a' => { out.push(0x07); i += 2; continue; }
+                    'b' => { out.push(0x08); i += 2; continue; }
+                    'f' => { out.push(0x0c); i += 2; continue; }
+                    'v' => { out.push(0x0b); i += 2; continue; }
+                    'e' | 'E' => { out.push(0x1b); i += 2; continue; }
+                    '\\' => { out.push(b'\\'); i += 2; continue; }
                     _ => {
-                        let seg: String = f[i..(i + 2).min(f.len())].iter().collect();
-                        let (bs, _) = interpret_escapes_bytes(&seg, 0, false);
-                        out.extend_from_slice(&bs);
-                        i += 2;
+                        out.push(b'\\');
+                        i = j;
+                        push_encoded_char_at(&f, &mut i, &mut out);
                         continue;
                     }
                 }
             }
             if c != '%' {
-                push_char_raw(&mut out, c);
-                i += 1;
+                push_encoded_char_at(&f, &mut i, &mut out);
                 continue;
             }
             if f.get(i + 1) == Some(&'%') {
@@ -1876,7 +2693,7 @@ fn format_printf_bytes(sh: &mut Shell, fmt: &str, args: &[String]) -> (Vec<u8>, 
                             .map(|d| d.as_secs() as i64)
                             .unwrap_or(0);
                         let t = match arg.map(str::trim) {
-                            None | Some("") | Some("-1") | Some("-2") => now,
+                            None | Some("-1") | Some("-2") => now,
                             Some(a) => {
                                 let (n, ok) = parse_int_arg(a, sh, &mut c_locale, &mut errs);
                                 if !ok {
@@ -1885,7 +2702,10 @@ fn format_printf_bytes(sh: &mut Shell, fmt: &str, args: &[String]) -> (Vec<u8>, 
                                 n
                             }
                         };
-                        let mut body = strftime_utc(&tf, t);
+                        let tz_str = sh.get_str("TZ");
+                        let (off, tz_name, _) = crate::applets::sys_ops::resolve_tz_at(tz_str.as_deref(), false, t);
+                        let tf_eff = if tf.is_empty() { "%X" } else { tf.as_str() };
+                        let mut body = crate::applets::sys_ops::format_date(tf_eff, t, 0, off, &tz_name);
                         if let Some(p) = prec {
                             body = body.chars().take(p).collect();
                         }
@@ -1894,7 +2714,7 @@ fn format_printf_bytes(sh: &mut Shell, fmt: &str, args: &[String]) -> (Vec<u8>, 
                             let pad = " ".repeat(w - body.len());
                             body = if flags.contains('-') { body + &pad } else { pad + &body };
                         }
-                        out.extend_from_slice(body.as_bytes());
+                        out.extend_from_slice(&crate::shell::decode_raw_bytes(&body));
                         i = close + 2;
                         continue;
                     }
@@ -1905,10 +2725,9 @@ fn format_printf_bytes(sh: &mut Shell, fmt: &str, args: &[String]) -> (Vec<u8>, 
                 j += 1;
             }
             if j >= f.len() {
-                for &ch in &f[i..] {
-                    push_char_raw(&mut out, ch);
-                }
-                break;
+                let spec: String = f[i..].iter().collect();
+                errs.push(format!("`{}': missing format character", spec));
+                return (out, 1, errs);
             }
             let conv = f[j];
             i = j + 1;
@@ -1919,6 +2738,7 @@ fn format_printf_bytes(sh: &mut Shell, fmt: &str, args: &[String]) -> (Vec<u8>, 
             }
             let left = flags.contains('-');
             let zero = flags.contains('0') && !left;
+            let mut stop_after = false;
             let body: Vec<u8> = match conv {
                 'n' => {
                     if let Some(name) = arg.filter(|n| !n.is_empty()) {
@@ -1943,17 +2763,18 @@ fn format_printf_bytes(sh: &mut Shell, fmt: &str, args: &[String]) -> (Vec<u8>, 
                     }
                 }
                 'b' => {
-                    let (bs, stop) = interpret_escapes_bytes(arg.unwrap_or_default(), 2, true);
-                    if stop {
-                        out.extend_from_slice(&bs);
-                        return (out, st, errs);
+                    let is_c = *c_locale.get_or_insert_with(|| printf_is_c_locale(sh));
+                    let (mut bs, stop) = interpret_escapes_bytes_locale(arg.unwrap_or_default(), 2, true, is_c);
+                    if let Some(p) = prec {
+                        bs.truncate(p);
                     }
+                    stop_after = stop;
                     bs
                 }
                 'q' => {
                     let a = arg.unwrap_or_default();
                     let is_c = *c_locale.get_or_insert_with(|| printf_is_c_locale(sh));
-                    let mut bs = shell_quote_locale(a, is_c).into_bytes();
+                    let mut bs = crate::shell::decode_raw_bytes(&shell_quote_locale(a, is_c)).into_owned();
                     if let Some(p) = prec {
                         bs.truncate(p);
                     }
@@ -1968,12 +2789,12 @@ fn format_printf_bytes(sh: &mut Shell, fmt: &str, args: &[String]) -> (Vec<u8>, 
                     } else {
                         shell_quote_locale(a, is_c)
                     };
-                    quoted.into_bytes()
+                    crate::shell::decode_raw_bytes(&quoted).into_owned()
                 }
                 'c' => {
                     let a = arg.unwrap_or_default();
                     let raw = crate::shell::decode_raw_bytes(a);
-                    raw.first().map(|&b| vec![b]).unwrap_or_default()
+                    vec![raw.first().copied().unwrap_or(0)]
                 }
                 'd' | 'i' => {
                     let (v, ok) = parse_int_arg(arg.unwrap_or("0"), sh, &mut c_locale, &mut errs);
@@ -2072,26 +2893,41 @@ fn format_printf_bytes(sh: &mut Shell, fmt: &str, args: &[String]) -> (Vec<u8>, 
                     }
                 }
                 'f' | 'F' | 'e' | 'E' | 'g' | 'G' | 'a' | 'A' => {
-                    let (v, ok) = parse_float_arg(arg.unwrap_or("0"), sh, &mut c_locale, &mut errs);
+                    let raw_a = arg.unwrap_or("0");
+                    let is_comma = *comma_dec.get_or_insert_with(|| printf_is_comma_dec(sh));
+                    let (v, ok) = parse_float_arg(raw_a, sh, &mut c_locale, is_comma, &mut errs);
                     if !ok {
                         st = 1;
                     }
                     let p = prec.unwrap_or(6).min(1024);
                     let upper = matches!(conv, 'F' | 'E' | 'G' | 'A');
-                    let mut s = if v.is_nan() {
-                        if upper { "NAN" } else { "nan" }.into()
-                    } else if v.is_infinite() {
-                        if upper { "INF" } else { "inf" }.into()
+                    let exact_f = if ok && matches!(conv, 'f' | 'F') && v.is_finite() {
+                        try_format_exact_dec_f(raw_a, p, flags.contains('#'), is_comma)
                     } else {
-                        match conv {
-                            'f' | 'F' if p == 0 && flags.contains('#') => format!("{:.0}.", v.abs()),
-                            'f' | 'F' => format!("{:.*}", p, v.abs()),
-                            'e' | 'E' => c_exp(v.abs(), p, conv == 'E'),
-                            'a' | 'A' => c_hex_float(v.abs(), prec.map(|x| x.min(1024)), conv == 'A', flags.contains('#')),
-                            _ => c_general(v.abs(), p, conv == 'G', flags.contains('#')),
-                        }
+                        None
                     };
-                    let sign = if v.is_sign_negative() && !v.is_nan() {
+                    let (is_neg, mut s) = if let Some((neg, es)) = exact_f {
+                        (neg, es)
+                    } else {
+                        let s = if v.is_nan() {
+                            if upper { "NAN" } else { "nan" }.into()
+                        } else if v.is_infinite() {
+                            if upper { "INF" } else { "inf" }.into()
+                        } else {
+                            match conv {
+                                'f' | 'F' if p == 0 && flags.contains('#') => format!("{:.0}.", v.abs()),
+                                'f' | 'F' => format!("{:.*}", p, v.abs()),
+                                'e' | 'E' => c_exp(v.abs(), p, conv == 'E', flags.contains('#')),
+                                'a' | 'A' => c_hex_float(v.abs(), prec.map(|x| x.min(1024)), conv == 'A', flags.contains('#')),
+                                _ => c_general(v.abs(), p, conv == 'G', flags.contains('#')),
+                            }
+                        };
+                        (v.is_sign_negative() && !v.is_nan(), s)
+                    };
+                    if is_comma && v.is_finite() && s.contains('.') {
+                        s = s.replace('.', ",");
+                    }
+                    let sign = if is_neg {
                         "-"
                     } else if flags.contains('+') {
                         "+"
@@ -2132,6 +2968,9 @@ fn format_printf_bytes(sh: &mut Shell, fmt: &str, args: &[String]) -> (Vec<u8>, 
                 }
             } else {
                 out.extend_from_slice(&body);
+            }
+            if stop_after {
+                return (out, st, errs);
             }
         }
         if ai >= args.len() || !used_arg || ai == start_ai {
@@ -2345,6 +3184,10 @@ fn cd(sh: &mut Shell, args: &[String], io: &Io) -> i32 {
     };
     if operands.len() > 1 {
         sh.errmsg(io, "cd: too many arguments");
+        return 2;
+    }
+    if operands.first().is_some_and(|a| a.is_empty()) {
+        sh.err_kv2(io, "cd", "", "No such file or directory");
         return 1;
     }
     let st = cd_impl(sh, &target, physical, use_cdpath, "cd", io);
@@ -2358,7 +3201,7 @@ fn cd(sh: &mut Shell, args: &[String], io: &Io) -> i32 {
 
 fn sorted_vars(sh: &Shell) -> Vec<(&String, &Var)> {
     let mut names: Vec<_> = sh.globals.iter().collect();
-    for frame in &sh.locals {
+    for frame in sh.locals.iter().flatten() {
         names.retain(|(n, _)| !frame.contains_key(*n));
         names.extend(frame);
     }
@@ -2371,17 +3214,37 @@ pub fn declare(sh: &mut Shell, cmd: &str, args: Vec<DeclArg<'_>>, io: &Io) -> R<
     let mut flags_off = String::new();
     let mut items = vec![];
     let mut opts_done = false;
+    let allow_plus = !matches!(cmd, "export" | "readonly");
     for a in args {
         match a {
-            DeclArg::Word(w) if !opts_done && (w.starts_with('-') || w.starts_with('+')) && w.len() > 1 => {
+            DeclArg::Word(w)
+                if !opts_done
+                    && w.len() > 1
+                    && (w.starts_with('-') || (allow_plus && w.starts_with('+'))) =>
+            {
                 if w == "--" {
                     opts_done = true;
                     continue;
                 }
-                if w.starts_with('-') {
-                    flags_on.push_str(&w[1..]);
-                } else {
-                    flags_off.push_str(&w[1..]);
+                let is_minus = w.starts_with('-');
+                for c in w[1..].chars() {
+                    let valid = match cmd {
+                        "export" | "readonly" => matches!(c, 'a' | 'A' | 'f' | 'n' | 'p'),
+                        _ => matches!(
+                            c,
+                            'a' | 'A' | 'c' | 'f' | 'F' | 'g' | 'i' | 'I' | 'l' | 'n' | 'p' | 'r' | 't' | 'u' | 'x'
+                        ),
+                    };
+                    if !valid {
+                        let pfx = if is_minus { '-' } else { '+' };
+                        sh.errf(io, format_args!("{}: {}{}: invalid option", cmd, pfx, c));
+                        return Ok(2);
+                    }
+                    if is_minus {
+                        flags_on.push(c);
+                    } else {
+                        flags_off.push(c);
+                    }
                 }
             }
             other => {
@@ -2389,6 +3252,10 @@ pub fn declare(sh: &mut Shell, cmd: &str, args: Vec<DeclArg<'_>>, io: &Io) -> R<
                 items.push(other)
             }
         }
+    }
+    if matches!(cmd, "declare" | "typeset" | "local") && flags_on.contains('a') && flags_on.contains('A') {
+        sh.errf(io, format_args!("{}: -a: invalid option", cmd));
+        return Ok(2);
     }
     let is_local = cmd == "local" || ((cmd == "declare" || cmd == "typeset") && !flags_on.contains('g') && sh.func_depth > 0);
     if cmd == "local" && sh.func_depth == 0 {
@@ -2439,17 +3306,19 @@ pub fn declare(sh: &mut Shell, cmd: &str, args: Vec<DeclArg<'_>>, io: &Io) -> R<
         let mut names: Vec<String> = sh.funcs.keys().cloned().collect();
         crate::applets::sort_strs(&mut names);
         let mut st = 0;
+        let mut out = String::new();
+        use std::fmt::Write as _;
         if items.is_empty() {
             for n in names {
                 if let Some(e) = sh.funcs.get(&n) {
                     if export && !e.exported { continue; }
                     if readonly && !e.readonly { continue; }
                     if flags_on.contains('F') {
-                        io.outf(format_args!("declare {} {}\n", func_flag_str(e), n));
+                        let _ = writeln!(out, "declare {} {}", func_flag_str(e), n);
                     } else {
-                        io.out(&format_func_entry(&n, e));
+                        out.push_str(&format_func_entry(&n, e));
                         if e.exported || e.readonly || cmd == "export" || cmd == "readonly" {
-                            io.outf(format_args!("declare {} {}\n", func_flag_str(e), n));
+                            let _ = writeln!(out, "declare {} {}", func_flag_str(e), n);
                         }
                     }
                 }
@@ -2459,11 +3328,11 @@ pub fn declare(sh: &mut Shell, cmd: &str, args: Vec<DeclArg<'_>>, io: &Io) -> R<
                 if let DeclArg::Word(w) = i {
                     if let Some(e) = sh.funcs.get(w) {
                         if flags_on.contains('F') {
-                            io.outf(format_args!("{}\n", w));
+                            let _ = writeln!(out, "{}", w);
                         } else {
-                            io.out(&format_func_entry(w, e));
+                            out.push_str(&format_func_entry(w, e));
                             if flags_on.contains('p') && (e.exported || e.readonly) {
-                                io.outf(format_args!("declare {} {}\n", func_flag_str(e), w));
+                                let _ = writeln!(out, "declare {} {}", func_flag_str(e), w);
                             }
                         }
                     } else {
@@ -2471,6 +3340,9 @@ pub fn declare(sh: &mut Shell, cmd: &str, args: Vec<DeclArg<'_>>, io: &Io) -> R<
                     }
                 }
             }
+        }
+        if !out.is_empty() && write_stdout(sh, cmd, io, out.as_bytes()) != 0 {
+            st = 1;
         }
         return Ok(st);
     }
@@ -2483,19 +3355,21 @@ pub fn declare(sh: &mut Shell, cmd: &str, args: Vec<DeclArg<'_>>, io: &Io) -> R<
             if flags_on.contains('n') && !v.nref { return false; }
             !['u', 'l', 'c'].iter().any(|&c| flags_on.contains(c) && v.case != c as u8)
         };
+        let mut out = String::new();
         if cmd == "local" {
             // Print ONLY variables in the current function's local frame (never globals/env).
-            if let Some(frame) = sh.locals.last() {
+            if let Some(Some(frame)) = sh.locals.last() {
                 let mut vars: Vec<(&String, &Var)> = frame.iter().collect();
                 crate::applets::sort_cold(&mut vars, |a, b| a.0.cmp(b.0));
                 for (k, v) in vars {
                     if export && !v.exported { continue; }
                     if readonly && !v.readonly { continue; }
                     if !attr_match(v) { continue; }
-                    io.outf(format_args!("{}\n", describe_var(k, v)));
+                    out.push_str(&describe_var(k, v));
+                    out.push('\n');
                 }
             }
-            return Ok(0);
+            return Ok(write_stdout(sh, cmd, io, out.as_bytes()));
         }
         // print variables
         for (k, v) in sorted_vars(sh) {
@@ -2506,9 +3380,10 @@ pub fn declare(sh: &mut Shell, cmd: &str, args: Vec<DeclArg<'_>>, io: &Io) -> R<
                 continue;
             }
             if !attr_match(v) { continue; }
-            io.outf(format_args!("{}\n", describe_var(k, v)));
+            out.push_str(&describe_var(k, v));
+            out.push('\n');
         }
-        return Ok(0);
+        return Ok(write_stdout(sh, cmd, io, out.as_bytes()));
     }
     enum AssignRef<'a> { Borrow(&'a Assign), Owned(Assign) }
     impl<'a> AssignRef<'a> {
@@ -2552,19 +3427,27 @@ pub fn declare(sh: &mut Shell, cmd: &str, args: Vec<DeclArg<'_>>, io: &Io) -> R<
             st = 1;
             continue;
         }
-        if flags_on.contains('p') {
-            match temp_env.as_ref().and_then(|m| m.get(&name)).or_else(|| sh.lookup_raw(&name)) {
+        if flags_on.contains('p') || flags_off.contains('p') {
+            match temp_env.as_ref().and_then(|o| o.as_ref()).and_then(|m| m.get(&name)).or_else(|| sh.lookup_raw(&name)) {
                 Some(v) => {
-                    if v.unset {
+                    let filled;
+                    let v = if v.unset {
                         // dynamic specials (RANDOM / SRANDOM / BASHPID / HISTCMD) keep an unset
                         // placeholder carrying the integer attribute; show the computed value
-                        if let Some(val) = sh.get_str(&name) {
-                            let filled = Var { val: Value::Str(val), unset: false, ..v.clone() };
-                            io.outf(format_args!("{}\n", describe_var(&name, &filled)));
-                            continue;
+                        match sh.get_str(&name) {
+                            Some(val) => {
+                                filled = Var { val: Value::Str(val), unset: false, ..v.clone() };
+                                &filled
+                            }
+                            None => v,
                         }
+                    } else {
+                        v
+                    };
+                    let line = format!("{}\n", describe_var(&name, v));
+                    if write_stdout(sh, cmd, io, line.as_bytes()) != 0 {
+                        st = 1;
                     }
-                    io.outf(format_args!("{}\n", describe_var(&name, v)));
                 }
                 None => {
                     sh.err_kv2(io, "declare", &(name), "not found");
@@ -2582,15 +3465,38 @@ pub fn declare(sh: &mut Shell, cmd: &str, args: Vec<DeclArg<'_>>, io: &Io) -> R<
             st = 1;
             continue;
         }
+        if name == "PIPESTATUS" {
+            sh.pipestatus_zero = false;
+        }
         if is_local {
-            let exists_here = sh.locals.last().map_or(false, |f| f.contains_key(&name));
+            let exists_here = sh.locals.last().and_then(|o| o.as_ref()).map_or(false, |f| f.contains_key(&name));
             if !exists_here {
                 let inherit = flags_on.contains('I') || sh.opts.misc_shopt.iter().any(|x| x == "localvar_inherit");
                 sh.declare_local_inherit(&name, inherit);
             }
         }
+        if flags_off.contains('n') && !flags_on.contains('n') && cmd != "export" {
+            if let Some(binding) = if global { sh.globals.get_mut(&name) } else { sh.lookup_mut_raw(&name) } {
+                if binding.readonly && assign.is_some() {
+                    sh.errf(io, format_args!("{}: readonly variable", name));
+                    st = 1;
+                    continue;
+                }
+                binding.nref = false;
+            }
+        }
         if flags_on.contains('n') && cmd != "export" {
             // nameref: store the target name itself, never resolved through
+            let existing_ro = if global {
+                sh.globals.get(&name).is_some_and(|v| v.readonly)
+            } else {
+                sh.lookup_mut_raw(&name).is_some_and(|v| v.readonly)
+            };
+            if existing_ro && assign.is_some() {
+                sh.errf(io, format_args!("{}: readonly variable", name));
+                st = 1;
+                continue;
+            }
             let target = match &assign {
                 Some(a) => match &a.get().value {
                     crate::ast::AssignValue::Scalar(w) => sh.expand_nosplit(w, io)?,
@@ -2598,13 +3504,52 @@ pub fn declare(sh: &mut Shell, cmd: &str, args: Vec<DeclArg<'_>>, io: &Io) -> R<
                 },
                 None => String::new(),
             };
-            let v = Var { nref: true, unset: assign.is_none(), ..Var::new(target) };
-            if let Some(binding) = if global { sh.globals.get_mut(&name) } else { sh.lookup_mut_raw(&name) } {
-                *binding = v;
+            if assign.is_some() {
+                if target.is_empty() {
+                    sh.errf(io, format_args!("{}: `': not a valid identifier", cmd));
+                    st = 1;
+                    continue;
+                }
+                let valid_tgt = if crate::parser::is_name(&target) {
+                    true
+                } else if let Some((base, rest)) = target.split_once('[') {
+                    crate::parser::is_name(base) && rest.ends_with(']') && rest.len() > 1
+                } else {
+                    false
+                };
+                if !valid_tgt {
+                    sh.errf(io, format_args!("{}: `{}': invalid variable name for name reference", cmd, target));
+                    st = 1;
+                    continue;
+                }
+                let base = target.split('[').next().unwrap_or(&target);
+                if base == name && !is_local {
+                    sh.errf(io, format_args!("{}: {}: nameref variable self references not allowed", cmd, name));
+                    st = 1;
+                    continue;
+                }
+            }
+            let binding_opt = if global { sh.globals.get_mut(&name) } else { sh.lookup_mut_raw(&name) };
+            if let Some(binding) = binding_opt {
+                binding.nref = true;
+                if assign.is_some() {
+                    binding.val = Value::Str(target);
+                    binding.unset = false;
+                }
+                if export || unexport { binding.exported = !unexport; }
+                binding.readonly |= readonly;
             } else {
+                let mut v = Var { nref: true, unset: assign.is_none(), ..Var::new(target) };
+                if export || unexport { v.exported = !unexport; }
+                v.readonly |= readonly;
                 sh.globals.insert(name.clone(), v);
             }
             sh.has_nref = true;
+            continue;
+        }
+        if flags_off.contains('r') && !flags_on.contains('r') && sh.binding(&name, global).is_some_and(|v| v.readonly) {
+            sh.err_kv2(io, cmd, &(name), "readonly variable");
+            st = 1;
             continue;
         }
         if assign.is_some() && sh.binding(&name, global).is_some_and(|v| v.readonly) {
@@ -2613,6 +3558,18 @@ pub fn declare(sh: &mut Shell, cmd: &str, args: Vec<DeclArg<'_>>, io: &Io) -> R<
             continue;
         }
         if flags_on.contains(['a', 'A', 'i', 'l', 'u', 'c']) || flags_off.contains(['i', 'l', 'u', 'c']) {
+            if let Some(existing) = sh.binding(&name, global) {
+                if flags_on.contains('A') && matches!(existing.val, Value::Arr(_)) {
+                    sh.errf(io, format_args!("{}: {}: cannot convert indexed to associative array", cmd, name));
+                    st = 1;
+                    continue;
+                }
+                if flags_on.contains('a') && matches!(existing.val, Value::Assoc(_)) {
+                    sh.errf(io, format_args!("{}: {}: cannot convert associative to indexed array", cmd, name));
+                    st = 1;
+                    continue;
+                }
+            }
             if sh.binding(&name, global).is_none() {
                 sh.globals.insert(name.clone(), Var { unset: true, ..Var::new(String::new()) });
             }
@@ -2632,21 +3589,51 @@ pub fn declare(sh: &mut Shell, cmd: &str, args: Vec<DeclArg<'_>>, io: &Io) -> R<
                 }
                 if flags_on.contains('i') { v.integer = true; }
                 if flags_off.contains('i') { v.integer = false; }
-                // bash: exactly one case flag sets the attribute; two or more
-                // cancel out entirely; +flag clears a matching attribute. Changing
-                // the attribute never re-converts the already stored value.
-                let case_flags = flags_on.contains('u') as u8 + flags_on.contains('l') as u8 + flags_on.contains('c') as u8;
-                if case_flags == 1 {
-                    v.case = if flags_on.contains('u') { b'u' } else if flags_on.contains('l') { b'l' } else { b'c' };
-                } else if case_flags > 1 {
-                    v.case = 0;
-                } else if v.case != 0 && flags_off.contains(v.case as char) {
-                    v.case = 0;
+                let (on_u, on_l, on_c) = (flags_on.contains('u'), flags_on.contains('l'), flags_on.contains('c'));
+                match (on_u, on_l, on_c) {
+                    (true, false, false) => v.case = b'u',
+                    (false, true, false) => v.case = b'l',
+                    (false, false, true) => v.case = b'c',
+                    (false, false, false) => {
+                        if v.case != 0 && flags_off.contains(v.case as char) {
+                            v.case = 0;
+                        }
+                    }
+                    _ => v.case = 0,
                 }
             }
         }
         if let Some(a) = assign {
-            match sh.do_assign(a.get(), io, global)? {
+            let mut reparsed_prog: Option<crate::ast::Program> = None;
+            if (flags_on.contains('a') || flags_on.contains('A')) && a.get().index.is_none() {
+                if let crate::ast::AssignValue::Scalar(w) = &a.get().value {
+                    let s = sh.expand_nosplit(w, io)?;
+                    if s.starts_with('(') && s.ends_with(')') {
+                        let eq = if a.get().append { "+=" } else { "=" };
+                        let src = format!("{}{}{}", name, eq, s);
+                        if let Ok(prog) = crate::parser::parse_script(&src) {
+                            let is_arr = prog.items.first().and_then(|it| {
+                                if let crate::ast::Command::Simple(sc) = &*it.cmd.first.cmds[0] {
+                                    sc.assigns.first().map(|pa| matches!(pa.value, crate::ast::AssignValue::Array(_)))
+                                } else {
+                                    None
+                                }
+                            }).unwrap_or(false);
+                            if is_arr {
+                                reparsed_prog = Some(prog);
+                            }
+                        }
+                    }
+                }
+            }
+            let assign_ref = match &reparsed_prog {
+                Some(prog) => {
+                    let crate::ast::Command::Simple(sc) = &*prog.items[0].cmd.first.cmds[0] else { unreachable!() };
+                    &sc.assigns[0]
+                }
+                None => a.get(),
+            };
+            match sh.do_assign(assign_ref, io, global)? {
                 Ok(()) => {}
                 Err(e) => {
                     // an integer variable's arithmetic failing ends the script like bash
@@ -2663,7 +3650,7 @@ pub fn declare(sh: &mut Shell, cmd: &str, args: Vec<DeclArg<'_>>, io: &Io) -> R<
                     continue;
                 }
             }
-        } else if let Some(tv) = temp_env.as_ref().and_then(|m| m.get(&name)) {
+        } else if let Some(tv) = temp_env.as_ref().and_then(|o| o.as_ref()).and_then(|m| m.get(&name)) {
             // Prefix assignment (`K=inner export K` / `readonly K` / `declare -x K` / `local K`):
             // promote the temporary binding into the target scope (exported for non-local).
             if sh.binding(&name, global).is_some_and(|v| v.readonly) {
@@ -2737,7 +3724,7 @@ fn describe_var(name: &str, v: &Var) -> String {
                 if idx > 0 { out.push(' '); }
                 let _ = write!(out, "[{}]=\"", k);
                 for c in v.chars() {
-                    if c == '"' { out.push('\\'); }
+                    if matches!(c, '\\' | '"' | '$' | '`') { out.push('\\'); }
                     out.push(c);
                 }
                 out.push('"');
@@ -2752,12 +3739,16 @@ fn describe_var(name: &str, v: &Var) -> String {
                 out.push_str(&crate::expand::quote_key(k));
                 out.push_str("]=\"");
                 for c in v.chars() {
-                    if c == '"' { out.push('\\'); }
+                    if matches!(c, '\\' | '"' | '$' | '`') { out.push('\\'); }
                     out.push(c);
                 }
                 out.push('"');
             }
-            out.push_str(" )");
+            if m.is_empty() {
+                out.push(')');
+            } else {
+                out.push_str(" )");
+            }
         }
     }
     out
@@ -2766,7 +3757,7 @@ fn describe_var(name: &str, v: &Var) -> String {
 // ------------------------------------------------------------------ set
 
 // Prefix '+' = default on, '-' = default off (packed into one &str to avoid static pointer/reloc tables).
-const SHOPT_MISC: &str = "-extglob -expand_aliases +checkwinsize -histappend +extquote +progcomp +promptvars +sourcepath +globasciiranges +cmdhist +complete_fullquote +force_fignore +hostcomplete +interactive_comments +patsub_replacement -shift_verbose -assoc_expand_once -localvar_inherit -extdebug -gnu_errfmt -dirspell -cdspell -autocd -cdable_vars -checkhash -checkjobs -direxpand -execfail +globskipdots -huponexit -lithist -login_shell -mailwarn -no_empty_cmd_completion -noexpand_translation +progcomp_alias -restricted_shell";
+const SHOPT_MISC: &str = "-extglob +checkwinsize -histappend +extquote +progcomp +promptvars +sourcepath +globasciiranges +cmdhist +complete_fullquote +force_fignore +hostcomplete +interactive_comments +patsub_replacement -shift_verbose -assoc_expand_once -localvar_inherit -extdebug -gnu_errfmt -dirspell -cdspell -autocd -cdable_vars -checkhash -checkjobs -direxpand -execfail +globskipdots -huponexit -lithist -login_shell -mailwarn -no_empty_cmd_completion -noexpand_translation +progcomp_alias -restricted_shell";
 
 pub fn shopt_is_enabled(opts: &crate::shell::Opts, name: &str) -> bool {
     match name {
@@ -2781,6 +3772,7 @@ pub fn shopt_is_enabled(opts: &crate::shell::Opts, name: &str) -> bool {
         "localvar_unset" => opts.localvar_unset,
         "varredir_close" => opts.varredir_close,
         "xpg_echo" => opts.xpg_echo,
+        "expand_aliases" => opts.expand_aliases,
         _ => match SHOPT_MISC.split(' ').find(|e| &e[1..] == name) {
             Some(entry) => (entry.as_bytes()[0] == b'+') ^ opts.misc_shopt.iter().any(|x| x == name),
             None => false,
@@ -2844,6 +3836,7 @@ pub fn bashopts_string(sh: &Shell) -> String {
         ("nullglob", sh.opts.nullglob),
         ("varredir_close", sh.opts.varredir_close),
         ("xpg_echo", sh.opts.xpg_echo),
+        ("expand_aliases", sh.opts.expand_aliases),
     ] {
         if v { names.push(n); }
     }
@@ -2903,8 +3896,10 @@ fn set_builtin(sh: &mut Shell, args: &[String], io: &Io) -> R<i32> {
         }
         if a == "-" {
             sh.opts.xtrace = false;
-            sh.pos = args[i + 1..].to_vec();
-            sh.pos_replaced = true;
+            if i + 1 < args.len() {
+                sh.pos = args[i + 1..].to_vec();
+                sh.pos_replaced = true;
+            }
             return Ok(0);
         }
         if (a.starts_with('-') || a.starts_with('+')) && a.len() > 1 {
@@ -2947,6 +3942,8 @@ fn set_builtin(sh: &mut Shell, args: &[String], io: &Io) -> R<i32> {
 #[inline(never)]
 pub fn shopt(sh: &mut Shell, args: &[String], io: &Io) -> i32 {
     let mut on = None;
+    let mut seen_s = false;
+    let mut seen_u = false;
     let mut quiet = false;
     let mut print_reusable = false;
     let mut use_set_o = false;
@@ -2960,8 +3957,8 @@ pub fn shopt(sh: &mut Shell, args: &[String], io: &Io) -> i32 {
         if !opts_done && a.starts_with('-') && a.len() > 1 {
             for c in a[1..].chars() {
                 match c {
-                    's' => on = Some(true),
-                    'u' => on = Some(false),
+                    's' => { seen_s = true; on = Some(true); }
+                    'u' => { seen_u = true; on = Some(false); }
                     'q' => quiet = true,
                     'p' => print_reusable = true,
                     'o' => use_set_o = true,
@@ -2972,6 +3969,10 @@ pub fn shopt(sh: &mut Shell, args: &[String], io: &Io) -> i32 {
             opts_done = true;
             names.push(a.as_str());
         }
+    }
+    if seen_s && seen_u {
+        sh.errmsg(io, "shopt: cannot set and unset shell options simultaneously");
+        return 1;
     }
     let print_opt = |n: &str, v: bool, reusable: bool, is_set_o: bool| {
         if reusable {
@@ -3033,6 +4034,7 @@ pub fn shopt(sh: &mut Shell, args: &[String], io: &Io) -> i32 {
             ("nullglob", sh.opts.nullglob),
             ("varredir_close", sh.opts.varredir_close),
             ("xpg_echo", sh.opts.xpg_echo),
+            ("expand_aliases", sh.opts.expand_aliases),
         ];
         for e in SHOPT_MISC.split(' ') {
             let n = &e[1..];
@@ -3063,6 +4065,7 @@ pub fn shopt(sh: &mut Shell, args: &[String], io: &Io) -> i32 {
             "localvar_unset" => Some(&mut sh.opts.localvar_unset),
             "varredir_close" => Some(&mut sh.opts.varredir_close),
             "xpg_echo" => Some(&mut sh.opts.xpg_echo),
+            "expand_aliases" => Some(&mut sh.opts.expand_aliases),
             _ => None,
         };
         let v = if let Some(s) = slot {
@@ -3100,7 +4103,8 @@ pub fn shopt(sh: &mut Shell, args: &[String], io: &Io) -> i32 {
 // --------------------------------------------------------------- source
 
 #[inline(never)]
-fn source(sh: &mut Shell, args: &[String], io: &Io) -> R<i32> {
+fn source(sh: &mut Shell, args: &[String], io: &mut Io) -> R<i32> {
+    let args = if args.first().is_some_and(|a| a == "--") { &args[1..] } else { args };
     let file = match args.first() {
         Some(f) => f,
         None => {
@@ -3108,22 +4112,49 @@ fn source(sh: &mut Shell, args: &[String], io: &Io) -> R<i32> {
             return if sh.opts.posix { Err(Flow::Exit(2)) } else { Ok(2) };
         }
     };
-    let mut p = path::resolve(&sh.cwd, file);
-    if !p.is_file() && !file.contains('/') && sh.opts.shopt_enabled("sourcepath") {
-        let pathv = sh.get_str("PATH").unwrap_or_default();
-        for d in crate::shell::split_path_list(&pathv) {
-            let c = path::resolve(&sh.cwd, &d).join(file);
-            if c.is_file() {
-                p = c;
-                break;
+    let dev_fd = if file == "/dev/stdin" {
+        Some(0usize)
+    } else {
+        file.strip_prefix("/dev/fd/").and_then(|n| n.parse::<usize>().ok())
+    };
+    let src = if let Some(fd_num) = dev_fd {
+        match io.get_fd(fd_num) {
+            Some(f) => {
+                let mut buf = Vec::new();
+                match (&**f).read_to_end(&mut buf) {
+                    Ok(_) => crate::shell::encode_raw_vec(buf),
+                    Err(e) => {
+                        sh.errf(io, format_args!("{}: {}", file, crate::shell::io_err_text(&e)));
+                        return if sh.opts.posix { Err(Flow::Exit(1)) } else { Ok(1) };
+                    }
+                }
+            }
+            None => {
+                sh.errf(io, format_args!("{}: Bad file descriptor", file));
+                return if sh.opts.posix { Err(Flow::Exit(1)) } else { Ok(1) };
             }
         }
-    }
-    let src = match std::fs::read(&p) {
-        Ok(b) => String::from_utf8_lossy(&b).into_owned(),
-        Err(e) => {
-            sh.errf(io, format_args!("{}: {}", file, crate::shell::io_err_text(&e)));
-            return if sh.opts.posix { Err(Flow::Exit(1)) } else { Ok(1) };
+    } else {
+        let mut p = path::resolve(&sh.cwd, file);
+        let file_dec = path::decode_path(file);
+        let has_sep = file_dec.contains('/') || (path::IS_WIN && file_dec.contains('\\'));
+        if !p.is_file() && !has_sep && sh.opts.shopt_enabled("sourcepath") {
+            let pathv = sh.get_str("PATH").unwrap_or_default();
+            for d in crate::shell::split_path_list(&pathv) {
+                let dir_p = path::resolve(&sh.cwd, &d);
+                let c = path::join_raw(&dir_p, file);
+                if c.is_file() {
+                    p = c;
+                    break;
+                }
+            }
+        }
+        match std::fs::read(&p) {
+            Ok(b) => crate::shell::encode_raw_vec(b),
+            Err(e) => {
+                sh.errf(io, format_args!("{}: {}", file, crate::shell::io_err_text(&e)));
+                return if sh.opts.posix { Err(Flow::Exit(1)) } else { Ok(1) };
+            }
         }
     };
     if sh.source_depth >= 128 {
@@ -3138,22 +4169,8 @@ fn source(sh: &mut Shell, args: &[String], io: &Io) -> R<i32> {
         source: std::sync::Arc::from(file.as_str()),
         call_line: sh.line,
     });
-    let (parsed, warnings) = crate::parser::parse_script_collect(&src);
-    for (line, msg) in warnings {
-        let saved = sh.line;
-        sh.line = line;
-        sh.errmsg(io, &msg);
-        sh.line = saved;
-    }
-    let mut r = match parsed {
-        Ok(prog) => sh.run_program_top(&prog, io, true),
-        Err(e) => {
-            // bash reports a sourced file's parse error as `file: line N: message`
-            io.errf(format_args!("{}: line {}: {}\n", file, e.line, e.msg));
-            Ok(2)
-        }
-    };
-    if sh.traps.contains_key("RETURN") && !sh.in_trap && !matches!(r, Err(Flow::Exit(_) | Flow::CmdAbort(_) | Flow::IntArith(_))) {
+    let mut r = sh.run_source_incremental(&src, io, true, false, Some(file));
+    if sh.traps.contains_key("RETURN") && !sh.in_trap && !matches!(r, Err(Flow::Exit(_) | Flow::CmdAbort(_) | Flow::ArithAbort(_) | Flow::IntArith(_))) {
         if let Ok(s) = &r {
             sh.status = *s;
         }
@@ -3177,13 +4194,44 @@ fn source(sh: &mut Shell, args: &[String], io: &Io) -> R<i32> {
 
 // ----------------------------------------------------------------- test
 
-pub fn test_unary(sh: &Shell, op: &str, a: &str) -> bool {
+pub fn test_unary(sh: &Shell, io: &Io, op: &str, a: &str) -> bool {
     match op {
         "-n" => return !a.is_empty(),
         "-z" => return a.is_empty(),
         "-t" | "-o" | "-v" | "-R" => {}
         _ if a.is_empty() => return false,
         _ => {}
+    }
+    #[cfg(windows)]
+    {
+        if matches!(a, "/dev/null" | "/dev/zero" | "/dev/urandom" | "/dev/random") {
+            return matches!(op, "-e" | "-a" | "-c" | "-r" | "-w");
+        }
+        let dev_fd = match a {
+            "/dev/stdin" => Some(0usize),
+            "/dev/stdout" => Some(1usize),
+            "/dev/stderr" => Some(2usize),
+            _ => a.strip_prefix("/dev/fd/").and_then(|n| n.parse::<usize>().ok()),
+        };
+        if let Some(fd_num) = dev_fd {
+            let Some(f) = io.get_fd(fd_num) else {
+                return false;
+            };
+            use std::os::windows::io::AsRawHandle;
+            let ftype = unsafe {
+                windows_sys::Win32::Storage::FileSystem::GetFileType(f.as_raw_handle() as _)
+            };
+            return match op {
+                "-e" | "-a" => true,
+                "-f" => ftype == 1 /* FILE_TYPE_DISK */,
+                "-c" => ftype == 2 /* FILE_TYPE_CHAR */,
+                "-p" => ftype == 3 /* FILE_TYPE_PIPE */,
+                "-s" => ftype == 1 && f.metadata().map(|m| m.len() > 0).unwrap_or(false),
+                "-r" => fd_num == 0 || (fd_num >= 3 && (ftype == 1 || ftype == 3)),
+                "-w" => fd_num == 1 || fd_num == 2 || (fd_num >= 3 && f.metadata().map(|m| !m.permissions().readonly()).unwrap_or(true)),
+                _ => false,
+            };
+        }
     }
     let p = || path::resolve(&sh.cwd, a);
     match op {
@@ -3286,10 +4334,8 @@ pub fn test_unary(sh: &Shell, op: &str, a: &str) -> bool {
         }
         "-t" => {
             use std::io::IsTerminal;
-            match a.parse::<i32>() {
-                Ok(0) => std::io::stdin().is_terminal(),
-                Ok(1) => std::io::stdout().is_terminal(),
-                Ok(2) => std::io::stderr().is_terminal(),
+            match a.parse::<usize>() {
+                Ok(n) => io.get_fd(n).is_some_and(|f| f.is_terminal()),
                 _ => false,
             }
         }
@@ -3394,7 +4440,7 @@ struct TestP<'a> {
 }
 
 fn test_builtin(sh: &mut Shell, args: &[String], io: &Io) -> i32 {
-    let r = test_eval(sh, args);
+    let r = test_eval(sh, io, args);
     match r {
         Ok(true) => 0,
         Ok(false) => 1,
@@ -3405,7 +4451,7 @@ fn test_builtin(sh: &mut Shell, args: &[String], io: &Io) -> i32 {
     }
 }
 
-fn test_eval(sh: &Shell, a: &[String]) -> Result<bool, String> {
+fn test_eval(sh: &Shell, io: &Io, a: &[String]) -> Result<bool, String> {
     let s = |i: usize| a[i].as_str();
     match a.len() {
         0 => return Ok(false),
@@ -3415,7 +4461,7 @@ fn test_eval(sh: &Shell, a: &[String]) -> Result<bool, String> {
                 return Ok(a[1].is_empty());
             }
             if UNARY.contains(&s(0)) {
-                return Ok(test_unary(sh, s(0), s(1)));
+                return Ok(test_unary(sh, io, s(0), s(1)));
             }
             return Err(format!("{}: unary operator expected", s(0)));
         }
@@ -3428,18 +4474,19 @@ fn test_eval(sh: &Shell, a: &[String]) -> Result<bool, String> {
                 return Ok(if s(1) == "-a" { l && r } else { l || r });
             }
             if s(0) == "!" {
-                return test_eval(sh, &a[1..]).map(|b| !b);
+                return test_eval(sh, io, &a[1..]).map(|b| !b);
             }
             if s(0) == "(" && s(2) == ")" {
                 return Ok(!a[1].is_empty());
             }
             return Err(format!("{}: binary operator expected", s(1)));
         }
-        4 if s(0) == "!" => return test_eval(sh, &a[1..]).map(|b| !b),
+        4 if s(0) == "!" => return test_eval(sh, io, &a[1..]).map(|b| !b),
+        4 if s(0) == "(" && s(3) == ")" => return test_eval(sh, io, &a[1..3]),
         _ => {}
     }
     let mut p = TestP { a, i: 0, err: None };
-    let v = test_or(sh, &mut p);
+    let v = test_or(sh, io, &mut p);
     if let Some(e) = p.err {
         return Err(e);
     }
@@ -3449,32 +4496,32 @@ fn test_eval(sh: &Shell, a: &[String]) -> Result<bool, String> {
     Ok(v)
 }
 
-fn test_or(sh: &Shell, p: &mut TestP) -> bool {
-    let mut v = test_and(sh, p);
+fn test_or(sh: &Shell, io: &Io, p: &mut TestP) -> bool {
+    let mut v = test_and(sh, io, p);
     while p.i < p.a.len() && p.a[p.i] == "-o" {
         p.i += 1;
-        let r = test_and(sh, p);
+        let r = test_and(sh, io, p);
         v = v || r;
     }
     v
 }
-fn test_and(sh: &Shell, p: &mut TestP) -> bool {
-    let mut v = test_not(sh, p);
+fn test_and(sh: &Shell, io: &Io, p: &mut TestP) -> bool {
+    let mut v = test_not(sh, io, p);
     while p.i < p.a.len() && p.a[p.i] == "-a" {
         p.i += 1;
-        let r = test_not(sh, p);
+        let r = test_not(sh, io, p);
         v = v && r;
     }
     v
 }
-fn test_not(sh: &Shell, p: &mut TestP) -> bool {
+fn test_not(sh: &Shell, io: &Io, p: &mut TestP) -> bool {
     if p.i < p.a.len() && p.a[p.i] == "!" {
         p.i += 1;
-        return !test_not(sh, p);
+        return !test_not(sh, io, p);
     }
-    test_prim(sh, p)
+    test_prim(sh, io, p)
 }
-fn test_prim(sh: &Shell, p: &mut TestP) -> bool {
+fn test_prim(sh: &Shell, io: &Io, p: &mut TestP) -> bool {
     let a = p.a;
     if p.i >= a.len() {
         p.err = Some("argument expected".into());
@@ -3482,7 +4529,7 @@ fn test_prim(sh: &Shell, p: &mut TestP) -> bool {
     }
     if a[p.i] == "(" {
         p.i += 1;
-        let v = test_or(sh, p);
+        let v = test_or(sh, io, p);
         if p.i < a.len() && a[p.i] == ")" {
             p.i += 1;
         } else {
@@ -3502,7 +4549,7 @@ fn test_prim(sh: &Shell, p: &mut TestP) -> bool {
         };
     }
     if UNARY.contains(&a[p.i].as_str()) && p.i + 1 < a.len() {
-        let v = test_unary(sh, &a[p.i], &a[p.i + 1]);
+        let v = test_unary(sh, io, &a[p.i], &a[p.i + 1]);
         p.i += 2;
         return v;
     }
@@ -3770,6 +4817,8 @@ thread_local! {
     /// bytes taken from the OS but not used (a failed seek-back, or a pipe re-parse after
     /// another reader got in between); handed to the next `read` on that file
     static READ_PUSHBACK: std::cell::RefCell<Vec<(std::sync::Weak<std::fs::File>, Vec<u8>)>> = const { std::cell::RefCell::new(Vec::new()) };
+    /// fast check to avoid RefCell borrowing `READ_PUSHBACK` on every line when empty
+    static READ_PUSHBACK_NONEMPTY: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     static READ_WIN: std::cell::RefCell<Option<Window>> = const { std::cell::RefCell::new(None) };
 }
 
@@ -3861,16 +4910,24 @@ fn kind_cached(f: &crate::shell::Fd) -> SrcKind {
 }
 
 fn take_pushback(f: &crate::shell::Fd) -> Vec<u8> {
+    if !READ_PUSHBACK_NONEMPTY.with(|c| c.get()) {
+        return vec![];
+    }
     READ_PUSHBACK.with(|p| {
         let mut p = p.borrow_mut();
         if p.is_empty() {
+            READ_PUSHBACK_NONEMPTY.with(|c| c.set(false));
             return vec![]; // the normal case: nothing parked
         }
         p.retain(|(w, _)| w.strong_count() > 0);
-        match p.iter().position(|(w, _)| same(w, f)) {
+        let res = match p.iter().position(|(w, _)| same(w, f)) {
             Some(i) => p.swap_remove(i).1,
             None => vec![],
+        };
+        if p.is_empty() {
+            READ_PUSHBACK_NONEMPTY.with(|c| c.set(false));
         }
+        res
     })
 }
 
@@ -3878,6 +4935,7 @@ fn put_pushback(f: &crate::shell::Fd, bytes: Vec<u8>) {
     if bytes.is_empty() {
         return;
     }
+    READ_PUSHBACK_NONEMPTY.with(|c| c.set(true));
     READ_PUSHBACK.with(|p| {
         let mut p = p.borrow_mut();
         // keep the order: older parked bytes first
@@ -3892,7 +4950,108 @@ fn put_pushback(f: &crate::shell::Fd, bytes: Vec<u8>) {
 }
 
 fn has_pushback(f: &crate::shell::Fd) -> bool {
+    if !READ_PUSHBACK_NONEMPTY.with(|c| c.get()) {
+        return false;
+    }
     READ_PUSHBACK.with(|p| p.borrow().iter().any(|(w, b)| same(w, f) && !b.is_empty()))
+}
+
+/// Fast in-place pop of a single `\n`-terminated line from the thread's active `READ_WIN`
+/// without `Arc::downgrade`/`Weak::drop`, `ByteSrc` construction, or `READ_LINE_BUF` TLS traffic.
+#[inline]
+fn try_read_line_from_win(f: &crate::shell::Fd, dst: &mut [u8]) -> Option<usize> {
+    if READ_PUSHBACK_NONEMPTY.with(|c| c.get()) {
+        return None;
+    }
+    READ_WIN.with(|w| {
+        let mut guard = w.borrow_mut();
+        let win = guard.as_mut()?;
+        if !win.excl || win.has_nul || !same(&win.key, f) {
+            return None;
+        }
+        let g = gens();
+        let gens_ok = if win.kind == SrcKind::File { win.gens == g } else { win.gens.0 == g.0 };
+        if !gens_ok {
+            return None;
+        }
+        let start = win.start;
+        if start >= win.bytes.len() {
+            return None;
+        }
+        let avail = &win.bytes[start..];
+        let rel = memchr::memchr(b'\n', avail)?;
+        let next_start = start + rel + 1;
+        if win.kind == SrcKind::File {
+            if win.os_at < next_start {
+                return None;
+            }
+        } else if win.os_at > start {
+            return None;
+        }
+        let mut end = rel;
+        if path::IS_WIN && end > 0 && avail[end - 1] == b'\r' {
+            end -= 1;
+        }
+        if end > dst.len() {
+            return None;
+        }
+        dst[..end].copy_from_slice(&avail[..end]);
+        win.start = next_start;
+        Some(end)
+    })
+}
+
+/// Drain all complete `\n`-terminated lines currently sitting in `READ_WIN` for `fd` in a single
+/// borrow. Stops before advancing `win.start` if `on_line` returns `false`, so the caller can
+/// cleanly fall back to full `read` for that exact line.
+pub(crate) fn drain_read_win_chunk<F: FnMut(&[u8]) -> bool>(io: &Io, fd: usize, mut on_line: F) -> bool {
+    let Some(f) = io.get_fd(fd) else {
+        return false;
+    };
+    if READ_PUSHBACK_NONEMPTY.with(|c| c.get()) {
+        return false;
+    }
+    READ_WIN.with(|w| {
+        let mut guard = w.borrow_mut();
+        let Some(win) = guard.as_mut() else {
+            return false;
+        };
+        if !win.excl || win.has_nul || !same(&win.key, f) {
+            return false;
+        }
+        let g = gens();
+        let is_file = win.kind == SrcKind::File;
+        let gens_ok = if is_file { win.gens == g } else { win.gens.0 == g.0 };
+        if !gens_ok {
+            return false;
+        }
+        let os_at = win.os_at;
+        let mut any = false;
+        while win.start < win.bytes.len() {
+            let avail = &win.bytes[win.start..];
+            let Some(rel) = memchr::memchr(b'\n', avail) else {
+                break;
+            };
+            let next_start = win.start + rel + 1;
+            if is_file {
+                if os_at < next_start {
+                    break;
+                }
+            } else if os_at > win.start {
+                break;
+            }
+            let mut end = rel;
+            if path::IS_WIN && end > 0 && avail[end - 1] == b'\r' {
+                end -= 1;
+            }
+            if !on_line(&avail[..end]) {
+                break;
+            }
+            win.start = next_start;
+            any = true;
+        }
+        any
+    })
 }
 
 /// The window for `f`, if it is still valid (see `Window`): (bytes, start, os_at, next_w, excl, has_nul).
@@ -4479,7 +5638,42 @@ thread_local! {
     static READ_LINE_BUF: std::cell::RefCell<Vec<u8>> = std::cell::RefCell::new(Vec::with_capacity(256));
 }
 
-fn read_builtin(sh: &mut Shell, args: &[String], io: &Io) -> i32 {
+fn read_builtin(sh: &mut Shell, args: &[String], io: &Io) -> R<i32> {
+    if args.len() <= 16 {
+        let mut buf = [""; 16];
+        for (i, a) in args.iter().enumerate() {
+            buf[i] = a.as_str();
+        }
+        read_fast_impl(sh, &buf[..args.len()], None, None, io)
+    } else {
+        let refs: Vec<&str> = args.iter().map(|s| s.as_str()).collect();
+        read_fast_impl(sh, &refs, None, None, io)
+    }
+}
+
+pub fn read_from_slice(sh: &mut Shell, args: &[String], input: &[u8], io: &Io) -> R<i32> {
+    let st = if args.len() <= 16 {
+        let mut buf = [""; 16];
+        for (i, a) in args.iter().enumerate() {
+            buf[i] = a.as_str();
+        }
+        read_fast_impl(sh, &buf[..args.len()], None, Some(input), io)?
+    } else {
+        let refs: Vec<&str> = args.iter().map(|s| s.as_str()).collect();
+        read_fast_impl(sh, &refs, None, Some(input), io)?
+    };
+    if let Some(c) = sh.pending_exit.take() {
+        crate::shell::flush_out();
+        return Err(Flow::Exit(c));
+    }
+    Ok(st)
+}
+
+pub fn read_fast(sh: &mut Shell, args: &[&str], ifs_override: Option<&str>, io: &Io) -> R<i32> {
+    read_fast_impl(sh, args, ifs_override, None, io)
+}
+
+fn read_fast_impl(sh: &mut Shell, args: &[&str], ifs_override: Option<&str>, inline_input: Option<&[u8]>, io: &Io) -> R<i32> {
     let mut timeout: Option<std::time::Duration> = None;
     let mut raw = false;
     let mut prompt: Option<&str> = None;
@@ -4490,11 +5684,19 @@ fn read_builtin(sh: &mut Shell, args: &[String], io: &Io) -> i32 {
     let mut fd = 0usize;
     let mut has_u = false;
     let mut first_name: Option<&str> = None;
-    let mut extra_names: Vec<&str> = Vec::new();
+    let mut extra_buf = [""; 16];
+    let mut extra_len = 0usize;
+    let mut extra_spill: Vec<&str> = Vec::new();
     let mut i = 0;
+    let mut opts_done = false;
     while i < args.len() {
-        let a = args[i].as_str();
-        if a.starts_with('-') && a.len() > 1 && first_name.is_none() {
+        let a = args[i];
+        if !opts_done && a.starts_with('-') && a.len() > 1 && first_name.is_none() {
+            if a == "--" {
+                opts_done = true;
+                i += 1;
+                continue;
+            }
             if a == "-r" {
                 raw = true;
                 i += 1;
@@ -4509,60 +5711,88 @@ fn read_builtin(sh: &mut Shell, args: &[String], io: &Io) -> i32 {
                         Some(&a[k + 1..])
                     } else {
                         *i += 1;
-                        args.get(*i).map(|s| s.as_str())
+                        args.get(*i).copied()
                     }
                 };
                 match b {
                     b'r' => raw = true,
                     b's' | b'e' => {}
                     b'i' => {
-                        let _ = take(&mut i, k);
+                        if take(&mut i, k).is_none() {
+                            sh.errf(io, format_args!("read: -i: option requires an argument"));
+                            return Ok(2);
+                        }
                         break;
                     }
                     b'p' => {
-                        prompt = take(&mut i, k);
+                        match take(&mut i, k) {
+                            Some(v) => prompt = Some(v),
+                            None => {
+                                sh.errf(io, format_args!("read: -p: option requires an argument"));
+                                return Ok(2);
+                            }
+                        }
                         break;
                     }
                     b'a' => {
-                        arr = take(&mut i, k);
+                        match take(&mut i, k) {
+                            Some(v) => arr = Some(v),
+                            None => {
+                                sh.errf(io, format_args!("read: -a: option requires an argument"));
+                                return Ok(2);
+                            }
+                        }
                         break;
                     }
                     b'd' => {
-                        let d = take(&mut i, k).unwrap_or_default();
-                        delim = if d.is_empty() { Some(0) } else { Some(d.as_bytes()[0]) };
+                        let Some(d) = take(&mut i, k) else {
+                            sh.errf(io, format_args!("read: -d: option requires an argument"));
+                            return Ok(2);
+                        };
+                        let raw_d = crate::shell::decode_raw_bytes(d);
+                        delim = if raw_d.is_empty() { Some(0) } else { Some(raw_d[0]) };
                         break;
                     }
                     b'n' | b'N' => {
                         exact = b == b'N';
-                        let v = take(&mut i, k).unwrap_or_default();
+                        let Some(v) = take(&mut i, k) else {
+                            sh.errf(io, format_args!("read: -{}: option requires an argument", b as char));
+                            return Ok(2);
+                        };
                         match v.parse::<usize>() {
                             Ok(n) => nchars = Some(n),
                             Err(_) => {
                                 sh.err_kv2(io, "read", &(v), "invalid number");
-                                return 1;
+                                return Ok(1);
                             }
                         }
                         break;
                     }
                     b't' => {
-                        let v = take(&mut i, k).unwrap_or_default();
+                        let Some(v) = take(&mut i, k) else {
+                            sh.errf(io, format_args!("read: -t: option requires an argument"));
+                            return Ok(2);
+                        };
                         match v.parse::<f64>().ok().and_then(crate::proc::safe_duration) {
                             Some(d) => timeout = Some(d),
                             None => {
                                 sh.err_kv2(io, "read", &(v), "invalid timeout specification");
-                                return 1;
+                                return Ok(1);
                             }
                         }
                         break;
                     }
                     b'u' => {
                         has_u = true;
-                        let raw_fd = take(&mut i, k).unwrap_or_default();
+                        let Some(raw_fd) = take(&mut i, k) else {
+                            sh.errf(io, format_args!("read: -u: option requires an argument"));
+                            return Ok(2);
+                        };
                         match raw_fd.parse::<usize>() {
                             Ok(n) => fd = n,
                             Err(_) => {
                                 sh.err_kv2(io, "read", &(raw_fd), "invalid file descriptor specification");
-                                return 1;
+                                return Ok(1);
                             }
                         }
                         break;
@@ -4570,34 +5800,318 @@ fn read_builtin(sh: &mut Shell, args: &[String], io: &Io) -> i32 {
                     _ => {
                         let ch = a[k..].chars().next().unwrap_or('?');
                         sh.errf(io, format_args!("read: -{}: invalid option", ch));
-                        return 2;
+                        return Ok(2);
                     }
                 }
                 k += 1;
             }
         } else if first_name.is_none() {
             first_name = Some(a);
+        } else if extra_len < extra_buf.len() {
+            extra_buf[extra_len] = a;
+            extra_len += 1;
         } else {
-            extra_names.push(a);
+            extra_spill.push(a);
         }
         i += 1;
     }
+    let total_extra = extra_len + extra_spill.len();
+    let extra_at = |idx: usize| -> &str {
+        if idx < extra_len { extra_buf[idx] } else { extra_spill[idx - extra_len] }
+    };
     // bash checks the names before reading: `-a` takes a plain name, the others may also be
     // `name[SUB]` (SUB is evaluated when the value is assigned)
     if let Some(a) = arr {
         if !crate::parser::is_name(a) {
             sh.errf(io, format_args!("read: `{}': not a valid identifier", a));
-            return 1;
+            return Ok(1);
         }
     }
-    for n in first_name.iter().chain(extra_names.iter()) {
+    for idx in 0..=total_extra {
+        let n = if idx == 0 {
+            match first_name {
+                Some(v) => v,
+                None => continue,
+            }
+        } else {
+            extra_at(idx - 1)
+        };
         let ok = crate::parser::is_name(n) || crate::expand::split_subscripted(n).is_some_and(|(_, sub)| !sub.is_empty());
         if !ok {
             sh.errf(io, format_args!("read: `{}': not a valid identifier", n));
-            return 1;
+            return Ok(1);
         }
     }
+    #[derive(Clone, Copy)]
+    enum FastReadIfs {
+        Reply,
+        Empty,
+        SingleNonWs(u8),
+        WsOnly(bool, bool, bool),
+        Other,
+    }
+    let classify_fast_ifs = |ifs: &str, is_reply: bool| -> FastReadIfs {
+        if is_reply {
+            FastReadIfs::Reply
+        } else if ifs.is_empty() {
+            FastReadIfs::Empty
+        } else if ifs.len() == 1 {
+            let b = ifs.as_bytes()[0];
+            if matches!(b, b' ' | b'\t' | b'\n') {
+                FastReadIfs::WsOnly(b == b' ', b == b'\t', b == b'\n')
+            } else if b < 0x80 {
+                FastReadIfs::SingleNonWs(b)
+            } else {
+                FastReadIfs::Other
+            }
+        } else if ifs.bytes().all(|b| b == b' ' || b == b'\t' || b == b'\n') {
+            FastReadIfs::WsOnly(ifs.contains(' '), ifs.contains('\t'), ifs.contains('\n'))
+        } else {
+            FastReadIfs::Other
+        }
+    };
+    if inline_input.is_none()
+        && raw
+        && !exact
+        && nchars.is_none()
+        && timeout.is_none()
+        && prompt.is_none()
+        && delim == Some(b'\n')
+        && arr.is_none()
+    {
+        if let Some(f) = io.get_fd(fd) {
+            let eff_ifs = ifs_override.unwrap_or_else(|| sh.ifs_str());
+            let mode = classify_fast_ifs(eff_ifs, first_name.is_none());
+            if !matches!(mode, FastReadIfs::Other) {
+                let mut stack_line = [0u8; 512];
+                if let Some(line_len) = try_read_line_from_win(f, &mut stack_line) {
+                    let line_cow = crate::shell::encode_raw_cow(&stack_line[..line_len]);
+                    let line_s: &str = &line_cow;
+                    let bytes = line_s.as_bytes();
+                    match mode {
+                        FastReadIfs::Reply => {
+                            if let Err(e) = sh.set_var_str("REPLY", line_s) {
+                                return report_read_assign_err(sh, io, &e, false);
+                            }
+                            return Ok(0);
+                        }
+                        FastReadIfs::Empty => {
+                            let total = 1 + total_extra;
+                            for idx in 0..total {
+                                let name = if idx == 0 { first_name.unwrap() } else { extra_at(idx - 1) };
+                                let field = if idx == 0 { line_s } else { "" };
+                                let r = if name.contains('[') {
+                                    read_assign_elem(sh, name, field.to_string(), io)
+                                } else {
+                                    sh.set_var_str(name, field)
+                                };
+                                if let Err(e) = r {
+                                    return report_read_assign_err(sh, io, &e, idx + 1 < total);
+                                }
+                            }
+                            return Ok(0);
+                        }
+                        FastReadIfs::SingleNonWs(sep) => {
+                            let total = 1 + total_extra;
+                            let mut pos = 0usize;
+                            for idx in 0..total {
+                                let name = if idx == 0 { first_name.unwrap() } else { extra_at(idx - 1) };
+                                let field = if pos >= bytes.len() {
+                                    ""
+                                } else if idx + 1 == total {
+                                    match memchr::memchr(sep, &bytes[pos..]) {
+                                        None => &line_s[pos..],
+                                        Some(rel) => {
+                                            let j = pos + rel;
+                                            if j + 1 == bytes.len() {
+                                                &line_s[pos..j]
+                                            } else {
+                                                &line_s[pos..]
+                                            }
+                                        }
+                                    }
+                                } else {
+                                    match memchr::memchr(sep, &bytes[pos..]) {
+                                        Some(rel) => {
+                                            let f = &line_s[pos..pos + rel];
+                                            pos += rel + 1;
+                                            f
+                                        }
+                                        None => {
+                                            let f = &line_s[pos..];
+                                            pos = bytes.len();
+                                            f
+                                        }
+                                    }
+                                };
+                                let r = if name.contains('[') {
+                                    read_assign_elem(sh, name, field.to_string(), io)
+                                } else {
+                                    sh.set_var_str(name, field)
+                                };
+                                if let Err(e) = r {
+                                    return report_read_assign_err(sh, io, &e, idx + 1 < total);
+                                }
+                            }
+                            return Ok(0);
+                        }
+                        FastReadIfs::WsOnly(sp, tb, nl) => {
+                            let is_ws = |b: u8| (b == b' ' && sp) || (b == b'\t' && tb) || (b == b'\n' && nl);
+                            let total = 1 + total_extra;
+                            let mut pos = 0usize;
+                            while pos < bytes.len() && is_ws(bytes[pos]) {
+                                pos += 1;
+                            }
+                            for idx in 0..total {
+                                let name = if idx == 0 { first_name.unwrap() } else { extra_at(idx - 1) };
+                                let field = if pos >= bytes.len() {
+                                    ""
+                                } else if idx + 1 == total {
+                                    let mut end = bytes.len();
+                                    while end > pos && is_ws(bytes[end - 1]) {
+                                        end -= 1;
+                                    }
+                                    &line_s[pos..end]
+                                } else {
+                                    let st = pos;
+                                    while pos < bytes.len() && !is_ws(bytes[pos]) {
+                                        pos += 1;
+                                    }
+                                    let f = &line_s[st..pos];
+                                    while pos < bytes.len() && is_ws(bytes[pos]) {
+                                        pos += 1;
+                                    }
+                                    f
+                                };
+                                let r = if name.contains('[') {
+                                    read_assign_elem(sh, name, field.to_string(), io)
+                                } else {
+                                    sh.set_var_str(name, field)
+                                };
+                                if let Err(e) = r {
+                                    return report_read_assign_err(sh, io, &e, idx + 1 < total);
+                                }
+                            }
+                            return Ok(0);
+                        }
+                        FastReadIfs::Other => unreachable!(),
+                    }
+                }
+            }
+        }
+    }
+    let mut timed_out = false;
+    let mut buf = READ_LINE_BUF.with(|b| std::mem::take(&mut *b.borrow_mut()));
+    let mut got_delim = false;
+    let mut eof = false;
+    let mut escaped_positions: Vec<usize> = Vec::new();
+    if let Some(in_bytes) = inline_input {
+        buf.clear();
+        let skip_nul = delim != Some(0);
+        if !exact && nchars.is_none() {
+            if let Some(d) = delim {
+                if raw {
+                    if let Some(pos) = memchr::memchr(d, in_bytes) {
+                        let slice = &in_bytes[..pos];
+                        if skip_nul && memchr::memchr(0, slice).is_some() {
+                            for &b in slice {
+                                if b != 0 {
+                                    buf.push(b);
+                                }
+                            }
+                        } else {
+                            buf.extend_from_slice(slice);
+                        }
+                        got_delim = true;
+                    } else {
+                        if skip_nul && memchr::memchr(0, in_bytes).is_some() {
+                            for &b in in_bytes {
+                                if b != 0 {
+                                    buf.push(b);
+                                }
+                            }
+                        } else {
+                            buf.extend_from_slice(in_bytes);
+                        }
+                        eof = true;
+                    }
+                } else {
+                    let mut p = 0usize;
+                    while p < in_bytes.len() {
+                        let b = in_bytes[p];
+                        p += 1;
+                        if skip_nul && b == 0 {
+                            continue;
+                        }
+                        if b == b'\\' {
+                            if p >= in_bytes.len() {
+                                eof = true;
+                                break;
+                            }
+                            let nx = in_bytes[p];
+                            p += 1;
+                            if nx == b'\n' || (skip_nul && nx == 0) {
+                                continue;
+                            }
+                            escaped_positions.push(buf.len());
+                            buf.push(nx);
+                        } else if b == d {
+                            got_delim = true;
+                            break;
+                        } else {
+                            buf.push(b);
+                        }
+                    }
+                    if !got_delim {
+                        eof = true;
+                    }
+                }
+            }
+        } else {
+            let mut chars = 0usize;
+            let mut start = 0usize;
+            let mut p = 0usize;
+            while nchars != Some(chars) {
+                if p >= in_bytes.len() {
+                    eof = true;
+                    break;
+                }
+                let b = in_bytes[p];
+                p += 1;
+                if skip_nul && b == 0 {
+                    continue;
+                }
+                let b = if !raw && b == b'\\' {
+                    if p >= in_bytes.len() {
+                        eof = true;
+                        break;
+                    }
+                    let nx = in_bytes[p];
+                    p += 1;
+                    if nx == b'\n' || (skip_nul && nx == 0) {
+                        continue;
+                    }
+                    escaped_positions.push(buf.len());
+                    nx
+                } else if !exact && Some(b) == delim {
+                    got_delim = true;
+                    break;
+                } else {
+                    b
+                };
+                buf.push(b);
+                if nchars.is_some() {
+                    if !b.is_ascii() && std::str::from_utf8(&buf[start..]).is_err_and(|e| e.error_len().is_none()) {
+                        continue;
+                    }
+                    chars += 1;
+                    start = buf.len();
+                }
+            }
+        }
+    } else {
     if io.get_fd(fd).is_none() {
+        READ_LINE_BUF.with(|b| *b.borrow_mut() = buf);
         sh.errf(
             io,
             format_args!(
@@ -4606,7 +6120,7 @@ fn read_builtin(sh: &mut Shell, args: &[String], io: &Io) -> i32 {
                 if has_u { "invalid file descriptor" } else { "read error" }
             ),
         );
-        return 1;
+        return Ok(1);
     }
     if let Some(p) = prompt {
         // bash shows the prompt (on stderr) only when the input is a terminal
@@ -4616,20 +6130,16 @@ fn read_builtin(sh: &mut Shell, args: &[String], io: &Io) -> i32 {
         }
     }
     if timeout == Some(std::time::Duration::ZERO) {
+        READ_LINE_BUF.with(|b| *b.borrow_mut() = buf);
         // -t 0: only report whether input is waiting; nothing is read. A deferred hand-back is
         // settled first: bytes already used would otherwise count as waiting
         settle_read_window();
         if io.get_fd(fd).is_some_and(has_pushback) {
-            return 0;
+            return Ok(0);
         }
-        return if wait_readable(io, fd, timeout) { 0 } else { 1 };
+        return Ok(if wait_readable(io, fd, timeout) { 0 } else { 1 });
     }
     let deadline = timeout.map(|t| std::time::Instant::now() + t);
-    let mut timed_out;
-    let mut buf = READ_LINE_BUF.with(|b| std::mem::take(&mut *b.borrow_mut()));
-    let mut got_delim;
-    let mut eof;
-    let mut escaped_positions: Vec<usize> = Vec::new();
     let mut attempt = 0;
     'parse: loop {
     timed_out = false;
@@ -4711,6 +6221,7 @@ fn read_builtin(sh: &mut Shell, args: &[String], io: &Io) -> i32 {
     // a pipe prediction was wrong: the bytes really taken are parked, parse them again
     attempt += 1;
     }
+    }
 
     let status = if timed_out {
         142
@@ -4722,98 +6233,318 @@ fn read_builtin(sh: &mut Shell, args: &[String], io: &Io) -> i32 {
 
     // Zero-allocation fast path for the 99% case: single target variable (or REPLY), no -a, no escapes,
     // and IFS contains only whitespace (non-whitespace IFS needs single-trailing-delim stripping).
+    let eff_ifs = ifs_override.unwrap_or_else(|| sh.ifs_str());
     let fast_ifs_ok = first_name.is_none()
         || exact
-        || sh.ifs_str().chars().all(|c| matches!(c, ' ' | '\t' | '\n'));
-    if arr.is_none() && extra_names.is_empty() && escaped_positions.is_empty() && fast_ifs_ok {
+        || eff_ifs.chars().all(|c| matches!(c, ' ' | '\t' | '\n'));
+    if arr.is_none() && total_extra == 0 && escaped_positions.is_empty() && fast_ifs_ok {
         let mut slice_end = buf.len();
         if got_delim && delim == Some(b'\n') && path::IS_WIN && slice_end > 0 && buf[slice_end - 1] == b'\r' {
             slice_end -= 1;
         }
-        let lossy_owned;
-        let line_s: &str = match std::str::from_utf8(&buf[..slice_end]) {
-            Ok(s) => s,
-            Err(_) => {
-                lossy_owned = String::from_utf8_lossy(&buf[..slice_end]).into_owned();
-                lossy_owned.as_str()
-            }
-        };
-        let target = first_name.unwrap_or("REPLY");
-        let val_s = if first_name.is_none() || exact {
-            line_s
-        } else {
-            let ifs = sh.ifs_str();
-            if ifs.is_empty() {
+        let r = {
+            let line_cow = crate::shell::encode_raw_cow(&buf[..slice_end]);
+            let line_s: &str = &line_cow;
+            let target = first_name.unwrap_or("REPLY");
+            let val_s = if first_name.is_none() || exact {
                 line_s
             } else {
-                let sp = ifs.contains(' ');
-                let tb = ifs.contains('\t');
-                let nl = ifs.contains('\n');
-                if sp || tb || nl {
-                    line_s.trim_matches(|c: char| (c == ' ' && sp) || (c == '\t' && tb) || (c == '\n' && nl))
-                } else {
+                let ifs = ifs_override.unwrap_or_else(|| sh.ifs_str());
+                if ifs.is_empty() {
                     line_s
+                } else {
+                    let sp = ifs.contains(' ');
+                    let tb = ifs.contains('\t');
+                    let nl = ifs.contains('\n');
+                    if sp || tb || nl {
+                        line_s.trim_matches(|c: char| (c == ' ' && sp) || (c == '\t' && tb) || (c == '\n' && nl))
+                    } else {
+                        line_s
+                    }
                 }
+            };
+            if target.contains('[') {
+                read_assign_elem(sh, target, val_s.to_string(), io)
+            } else {
+                sh.set_var_str(target, val_s)
             }
-        };
-        let r = if target.contains('[') {
-            read_assign_elem(sh, target, val_s.to_string(), io)
-        } else {
-            sh.set_var_str(target, val_s)
         };
         if buf.capacity() <= 64 * 1024 {
             READ_LINE_BUF.with(|b| *b.borrow_mut() = buf);
         }
         if let Err(e) = r {
-            if !e.is_empty() {
-                sh.err_kv(io, "read", &(e));
-            }
-            return 1;
+            return report_read_assign_err(sh, io, &e, false);
         }
-        return status;
+        return Ok(status);
+    }
+
+    // Fast multi-variable path when no -a array, no backslash escapes, and not -N exact mode:
+    // avoids String/Vec<bool>/Vec<char>/Vec<String> allocations and reuses READ_LINE_BUF.
+    if arr.is_none() && escaped_positions.is_empty() && !exact && first_name.is_some() {
+        enum FastIfs {
+            SingleNonWs(u8),
+            WsOnly(bool, bool, bool),
+            Other,
+        }
+        let fast_ifs = {
+            let ifs = ifs_override.unwrap_or_else(|| sh.ifs_str());
+            if ifs.len() == 1 {
+                let b = ifs.as_bytes()[0];
+                if b < 0x80 && !matches!(b, b' ' | b'\t' | b'\n') {
+                    FastIfs::SingleNonWs(b)
+                } else if matches!(b, b' ' | b'\t' | b'\n') {
+                    FastIfs::WsOnly(b == b' ', b == b'\t', b == b'\n')
+                } else {
+                    FastIfs::Other
+                }
+            } else if !ifs.is_empty() && ifs.bytes().all(|b| b == b' ' || b == b'\t' || b == b'\n') {
+                FastIfs::WsOnly(ifs.contains(' '), ifs.contains('\t'), ifs.contains('\n'))
+            } else {
+                FastIfs::Other
+            }
+        };
+        if !matches!(fast_ifs, FastIfs::Other) {
+            if got_delim && delim == Some(b'\n') && buf.last() == Some(&b'\r') && path::IS_WIN {
+                buf.pop();
+            }
+            let total = 1 + total_extra;
+            let mut err_ret: Option<R<i32>> = None;
+            {
+                let line_cow = crate::shell::encode_raw_cow(&buf);
+                let line_s: &str = &line_cow;
+                let bytes = line_s.as_bytes();
+                let mut pos = 0usize;
+                match fast_ifs {
+                    FastIfs::SingleNonWs(sep) => {
+                        for idx in 0..total {
+                            let name = if idx == 0 { first_name.unwrap() } else { extra_at(idx - 1) };
+                            let field = if pos >= bytes.len() {
+                                ""
+                            } else if idx + 1 == total {
+                                match memchr::memchr(sep, &bytes[pos..]) {
+                                    None => &line_s[pos..],
+                                    Some(rel) => {
+                                        let j = pos + rel;
+                                        if j + 1 == bytes.len() {
+                                            &line_s[pos..j]
+                                        } else {
+                                            &line_s[pos..]
+                                        }
+                                    }
+                                }
+                            } else {
+                                match memchr::memchr(sep, &bytes[pos..]) {
+                                    Some(rel) => {
+                                        let f = &line_s[pos..pos + rel];
+                                        pos += rel + 1;
+                                        f
+                                    }
+                                    None => {
+                                        let f = &line_s[pos..];
+                                        pos = bytes.len();
+                                        f
+                                    }
+                                }
+                            };
+                            let r = if name.contains('[') {
+                                read_assign_elem(sh, name, field.to_string(), io)
+                            } else {
+                                sh.set_var_str(name, field)
+                            };
+                            if let Err(e) = r {
+                                err_ret = Some(report_read_assign_err(sh, io, &e, idx + 1 < total));
+                                break;
+                            }
+                        }
+                    }
+                    FastIfs::WsOnly(sp, tb, nl) => {
+                        let is_ws = |b: u8| (b == b' ' && sp) || (b == b'\t' && tb) || (b == b'\n' && nl);
+                        while pos < bytes.len() && is_ws(bytes[pos]) {
+                            pos += 1;
+                        }
+                        for idx in 0..total {
+                            let name = if idx == 0 { first_name.unwrap() } else { extra_at(idx - 1) };
+                            let field = if pos >= bytes.len() {
+                                ""
+                            } else if idx + 1 == total {
+                                let mut end = bytes.len();
+                                while end > pos && is_ws(bytes[end - 1]) {
+                                    end -= 1;
+                                }
+                                &line_s[pos..end]
+                            } else {
+                                let st = pos;
+                                while pos < bytes.len() && !is_ws(bytes[pos]) {
+                                    pos += 1;
+                                }
+                                let f = &line_s[st..pos];
+                                while pos < bytes.len() && is_ws(bytes[pos]) {
+                                    pos += 1;
+                                }
+                                f
+                            };
+                            let r = if name.contains('[') {
+                                read_assign_elem(sh, name, field.to_string(), io)
+                            } else {
+                                sh.set_var_str(name, field)
+                            };
+                            if let Err(e) = r {
+                                err_ret = Some(report_read_assign_err(sh, io, &e, idx + 1 < total));
+                                break;
+                            }
+                        }
+                    }
+                    FastIfs::Other => unreachable!(),
+                }
+            }
+            if buf.capacity() <= 64 * 1024 {
+                READ_LINE_BUF.with(|b| *b.borrow_mut() = buf);
+            }
+            return err_ret.unwrap_or(Ok(status));
+        }
     }
 
     // General path: multiple variables, -a array, or backslash-escaped positions.
-    let mut line = match String::from_utf8(buf) {
-        Ok(s) => s,
-        Err(e) => String::from_utf8_lossy(e.as_bytes()).into_owned(),
-    };
-    if got_delim && delim == Some(b'\n') && line.ends_with('\r') && path::IS_WIN {
-        line.pop();
+    if got_delim && delim == Some(b'\n') && buf.last() == Some(&b'\r') && path::IS_WIN {
+        buf.pop();
     }
-    let ifs = sh.ifs();
+    let (line, esc) = if memchr::memchr(0xF4, &buf).is_none() {
+        match String::from_utf8(buf) {
+            Ok(s) => {
+                let esc = if escaped_positions.is_empty() {
+                    Vec::new()
+                } else {
+                    s.char_indices().map(|(b, _)| escaped_positions.binary_search(&b).is_ok()).collect()
+                };
+                (s, esc)
+            }
+            Err(e) => {
+                let raw = e.into_bytes();
+                if escaped_positions.is_empty() {
+                    (crate::shell::encode_raw_bytes(&raw), Vec::new())
+                } else {
+                    let mut out = String::with_capacity(raw.len());
+                    let mut esc = Vec::with_capacity(raw.len());
+                    let mut off = 0usize;
+                    while off < raw.len() {
+                        match std::str::from_utf8(&raw[off..]) {
+                            Ok(s) => {
+                                for (rel, ch) in s.char_indices() {
+                                    out.push(ch);
+                                    esc.push(escaped_positions.binary_search(&(off + rel)).is_ok());
+                                }
+                                break;
+                            }
+                            Err(err) => {
+                                let valid = err.valid_up_to();
+                                if valid > 0 {
+                                    let s = std::str::from_utf8(&raw[off..off + valid]).unwrap();
+                                    for (rel, ch) in s.char_indices() {
+                                        out.push(ch);
+                                        esc.push(escaped_positions.binary_search(&(off + rel)).is_ok());
+                                    }
+                                    off += valid;
+                                }
+                                let bad_len = err.error_len().unwrap_or(raw.len() - off);
+                                for k in 0..bad_len {
+                                    let b = raw[off + k];
+                                    if b >= 0x80 {
+                                        out.push(char::from_u32(crate::shell::RAW_BYTE_BASE + b as u32).unwrap_or('\u{FFFD}'));
+                                    } else {
+                                        out.push(b as char);
+                                    }
+                                    esc.push(escaped_positions.binary_search(&(off + k)).is_ok());
+                                }
+                                off += bad_len;
+                            }
+                        }
+                    }
+                    (out, esc)
+                }
+            }
+        }
+    } else if escaped_positions.is_empty() {
+        (crate::shell::encode_raw_bytes(&buf), Vec::new())
+    } else {
+        let raw = buf;
+        let mut out = String::with_capacity(raw.len() + 8);
+        let mut esc = Vec::with_capacity(raw.len() + 8);
+        let mut off = 0usize;
+        while off < raw.len() {
+            match std::str::from_utf8(&raw[off..]) {
+                Ok(s) => {
+                    for (rel, ch) in s.char_indices() {
+                        let is_esc = escaped_positions.binary_search(&(off + rel)).is_ok();
+                        if (0x10FF7F..=0x10FFFF).contains(&(ch as u32)) {
+                            out.push(crate::shell::RAW_BYTE_ESC);
+                            esc.push(is_esc);
+                        }
+                        out.push(ch);
+                        esc.push(is_esc);
+                    }
+                    break;
+                }
+                Err(err) => {
+                    let valid = err.valid_up_to();
+                    if valid > 0 {
+                        let s = std::str::from_utf8(&raw[off..off + valid]).unwrap();
+                        for (rel, ch) in s.char_indices() {
+                            let is_esc = escaped_positions.binary_search(&(off + rel)).is_ok();
+                            if (0x10FF7F..=0x10FFFF).contains(&(ch as u32)) {
+                                out.push(crate::shell::RAW_BYTE_ESC);
+                                esc.push(is_esc);
+                            }
+                            out.push(ch);
+                            esc.push(is_esc);
+                        }
+                        off += valid;
+                    }
+                    let bad_len = err.error_len().unwrap_or(raw.len() - off);
+                    for k in 0..bad_len {
+                        let b = raw[off + k];
+                        if b >= 0x80 {
+                            out.push(char::from_u32(crate::shell::RAW_BYTE_BASE + b as u32).unwrap_or('\u{FFFD}'));
+                        } else {
+                            out.push(b as char);
+                        }
+                        esc.push(escaped_positions.binary_search(&(off + k)).is_ok());
+                    }
+                    off += bad_len;
+                }
+            }
+        }
+        (out, esc)
+    };
+    let ifs = match ifs_override {
+        Some(s) => s.to_string(),
+        None => sh.ifs(),
+    };
     if exact && arr.is_none() && first_name.is_some() {
         let first = first_name.unwrap();
         if let Err(e) = read_assign(sh, first, line, io) {
-            if !e.is_empty() {
-                sh.err_kv(io, "read", &(e));
-            }
-            return 1;
+            return report_read_assign_err(sh, io, &e, total_extra > 0);
         }
-        for n in extra_names {
+        for idx in 0..total_extra {
+            let n = extra_at(idx);
             if let Err(e) = read_assign(sh, n, String::new(), io) {
-                if !e.is_empty() {
-                sh.err_kv(io, "read", &(e));
-            }
-                return 1;
+                return report_read_assign_err(sh, io, &e, idx + 1 < total_extra);
             }
         }
-        return status;
+        return Ok(status);
     }
-    let esc: Vec<bool> = line.char_indices().map(|(b, _)| escaped_positions.binary_search(&b).is_ok()).collect();
     if let Some(a) = arr {
         if !crate::parser::is_name(a) {
             sh.errf(io, format_args!("read: `{}': not a valid identifier", a));
-            return 1;
+            return Ok(1);
         }
         if let Some(v) = sh.lookup(a) {
             if v.readonly {
-                sh.errf(io, format_args!("read: {}: readonly variable", a));
-                return 1;
+                sh.errf(io, format_args!("{}: readonly variable", a));
+                return Ok(1);
             }
             if matches!(v.val, Value::Assoc(_)) {
                 sh.errf(io, format_args!("read: {}: cannot convert associative to indexed array", a));
-                return 1;
+                return Ok(1);
             }
         }
         let is_int = sh.lookup(a).is_some_and(|v| v.integer);
@@ -4823,36 +6554,51 @@ fn read_builtin(sh: &mut Shell, args: &[String], io: &Io) -> i32 {
                 match crate::arith::eval(f, sh) {
                     Ok(n) => *f = n.to_string(),
                     Err(e) => {
-                        sh.errmsg(io, &e);
-                        *f = "0".into();
+                        return report_read_assign_err(sh, io, &e, false);
                     }
                 }
             }
         }
         if let Err(e) = sh.set_array(a, fields) {
-            sh.err_kv(io, "read", &e);
-            return 1;
+            return report_read_assign_err(sh, io, &e, false);
         }
-        return status;
+        return Ok(status);
     }
     if first_name.is_none() {
         let _ = sh.set_var("REPLY", line);
-        return status;
+        return Ok(status);
     }
-    let mut names = Vec::with_capacity(1 + extra_names.len());
+    let mut names = Vec::with_capacity(1 + total_extra);
     names.push(first_name.unwrap());
-    names.extend(extra_names);
+    names.extend_from_slice(&extra_buf[..extra_len]);
+    names.extend_from_slice(&extra_spill);
     let fields = split_ifs_esc(&line, &esc, &ifs, names.len());
+    let total = names.len();
     for (k, n) in names.iter().enumerate() {
         let v = fields.get(k).cloned().unwrap_or_default();
         if let Err(e) = read_assign(sh, n, v, io) {
-            if !e.is_empty() {
-                sh.err_kv(io, "read", &(e));
-            }
-            return 1;
+            return report_read_assign_err(sh, io, &e, k + 1 < total);
         }
     }
-    status
+    Ok(status)
+}
+
+/// Report a `read` variable assignment error matching GNU bash:
+/// readonly errors print without the `read: ` prefix and return 2 on a non-last variable (1 on last/single).
+/// Arithmetic errors on integer variables (`declare -i`/`declare -ai`) abort the command/line (`Flow::IntArith`).
+fn report_read_assign_err(sh: &Shell, io: &Io, e: &str, non_last: bool) -> R<i32> {
+    let is_ro = e.ends_with(": readonly variable");
+    if !e.is_empty() {
+        if is_ro {
+            sh.errmsg(io, e);
+        } else {
+            sh.err_kv(io, "read", e);
+        }
+    }
+    if crate::arith::is_expr_err(e) {
+        return Err(Flow::IntArith(1));
+    }
+    Ok(if is_ro && non_last { 2 } else { 1 })
 }
 
 /// Assign one `read` variable: a name, or `name[SUB]` through `read_assign_elem`.
@@ -4870,6 +6616,9 @@ fn read_assign_elem(sh: &mut Shell, n: &str, v: String, io: &Io) -> Result<(), S
     match sh.elem_target(n, io) {
         Ok(Ok(crate::expand::ElemTarget::Var(name))) => sh.set_var(&name, v),
         Ok(Ok(crate::expand::ElemTarget::Elem(name, k, i))) => sh.set_elem(&name, &k, i, v).map_err(|e| {
+            if crate::arith::is_expr_err(&e) {
+                return e;
+            }
             // shown without the "read: " prefix, like bash
             sh.errmsg(io, &e);
             String::new()
@@ -5072,7 +6821,7 @@ fn unset_builtin(sh: &mut Shell, args: &[String], io: &Io) -> R<i32> {
 }
 
 #[inline(never)]
-fn mapfile(sh: &mut Shell, args: &[String], io: &Io) -> R<i32> {
+fn mapfile(sh: &mut Shell, args: &[String], io: &mut Io) -> R<i32> {
     let (mut trim, mut delim) = (false, b'\n');
     let (mut count, mut skip, mut origin, mut fd) = (0, 0, None, 0);
     let (mut callback, mut quantum) = (None, 5000);
@@ -5091,7 +6840,7 @@ fn mapfile(sh: &mut Shell, args: &[String], io: &Io) -> R<i32> {
                 else if let Some(v) = args.next() { v }
                 else { return Ok(usage(sh, io, &format!("mapfile: -{}: option requires an argument", c))); };
             match c {
-                'd' => delim = v.bytes().next().unwrap_or(0),
+                'd' => delim = crate::shell::decode_raw_bytes(v).first().copied().unwrap_or(0),
                 'C' => callback = Some(v),
                 _ => match v.trim_matches(|ch: char| ch.is_ascii_whitespace()).parse::<u32>().ok().map(|n| n as usize) {
                     Some(n) if c == 'n' => count = n,
@@ -5121,15 +6870,7 @@ fn mapfile(sh: &mut Shell, args: &[String], io: &Io) -> R<i32> {
         }
     }
     let value = |rec: &[u8]| {
-        let rec = if trim {
-            match rec.strip_suffix(&[delim]) {
-                Some(r) if path::IS_WIN && delim == b'\n' => r.strip_suffix(b"\r").unwrap_or(r),
-                Some(r) => r,
-                None => rec,
-            }
-        } else {
-            rec
-        };
+        let rec = if trim { rec.strip_suffix(&[delim]).unwrap_or(rec) } else { rec };
         // Bash stores C strings: a NUL truncates the value, not the input record.
         crate::shell::encode_raw_bytes(rec.split(|&b| b == 0).next().unwrap_or_default())
     };
@@ -5140,8 +6881,38 @@ fn mapfile(sh: &mut Shell, args: &[String], io: &Io) -> R<i32> {
         if let Some(f) = io.get_fd(fd) {
             let mut data = take_pushback(f);
             let _ = (&**f).read_to_end(&mut data);
-            for rec in data.split_inclusive(|&b| b == delim).skip(skip) {
-                items.push(value(rec));
+            if !data.is_empty() {
+                // Fast SIMD path: valid UTF-8 with no NUL bytes and no 0xF4 (the common text-file case).
+                // Avoids byte-by-byte split_inclusive + per-line NUL scan + per-line UTF-8 validation.
+                if delim < 0x80 && memchr::memchr(0, &data).is_none() && memchr::memchr(0xF4, &data).is_none() {
+                    if let Ok(text) = std::str::from_utf8(&data) {
+                        let bytes = text.as_bytes();
+                        items.reserve(bytes.len() / 64 + 16);
+                        let mut pos = 0usize;
+                        let mut skipped = 0usize;
+                        for end in memchr::memchr_iter(delim, bytes) {
+                            if skipped < skip {
+                                skipped += 1;
+                                pos = end + 1;
+                                continue;
+                            }
+                            let slice_end = if trim { end } else { end + 1 };
+                            items.push(text[pos..slice_end].to_owned());
+                            pos = end + 1;
+                        }
+                        if pos < bytes.len() && skipped >= skip {
+                            items.push(text[pos..].to_owned());
+                        }
+                    } else {
+                        for rec in data.split_inclusive(|&b| b == delim).skip(skip) {
+                            items.push(value(rec));
+                        }
+                    }
+                } else {
+                    for rec in data.split_inclusive(|&b| b == delim).skip(skip) {
+                        items.push(value(rec));
+                    }
+                }
             }
         }
     } else if callback.is_none() && io.get_fd(fd).is_some_and(|f| kind_cached(f) == SrcKind::File) {
@@ -5179,6 +6950,10 @@ fn mapfile(sh: &mut Shell, args: &[String], io: &Io) -> R<i32> {
                     result?;
                 }
                 if let Err(e) = sh.set_elem(name, "", i as i64, line) {
+                    if crate::arith::is_expr_err(&e) {
+                        sh.err_kv(io, "mapfile", &e);
+                        return Err(Flow::IntArith(1));
+                    }
                     sh.errmsg(io, &e);
                     return Ok(1);
                 }
@@ -5188,10 +6963,30 @@ fn mapfile(sh: &mut Shell, args: &[String], io: &Io) -> R<i32> {
         }
         if callback.is_some() { return Ok(0); }
     }
+    let is_int = sh.lookup(name).is_some_and(|v| v.integer);
     if let Some(start) = origin {
         for (k, v) in items.into_iter().enumerate() {
             let idx = (start as u32).wrapping_add(k as u32) as i64;
-            sh.set_elem(name, "", idx, v).ok();
+            if let Err(e) = sh.set_elem(name, "", idx, v) {
+                if crate::arith::is_expr_err(&e) {
+                    sh.err_kv(io, "mapfile", &e);
+                    return Err(Flow::IntArith(1));
+                }
+                sh.errmsg(io, &e);
+                return Ok(1);
+            }
+        }
+    } else if is_int {
+        sh.set_array(name, vec![]).ok();
+        for (k, v) in items.into_iter().enumerate() {
+            if let Err(e) = sh.set_elem(name, "", k as i64, v) {
+                if crate::arith::is_expr_err(&e) {
+                    sh.err_kv(io, "mapfile", &e);
+                    return Err(Flow::IntArith(1));
+                }
+                sh.errmsg(io, &e);
+                return Ok(1);
+            }
         }
     } else {
         sh.set_array(name, items).ok();
@@ -5249,6 +7044,17 @@ fn format_func_entry(name: &str, entry: &crate::shell::FuncEntry) -> String {
 }
 
 fn caller_builtin(sh: &Shell, args: &[String], io: &Io) -> i32 {
+    let k_opt: Option<usize> = if args.is_empty() {
+        None
+    } else {
+        match args[0].trim().parse() {
+            Ok(k) => Some(k),
+            Err(_) => {
+                sh.err_kv2(io, "caller", &args[0], "invalid number");
+                return 2;
+            }
+        }
+    };
     if sh.func_depth == 0 && sh.source_depth == 0 {
         return 1;
     }
@@ -5257,18 +7063,11 @@ fn caller_builtin(sh: &Shell, args: &[String], io: &Io) -> i32 {
         return 1;
     }
     let n = frames.len();
-    if args.is_empty() {
+    let Some(k) = k_opt else {
         let top = &frames[n - 1];
         let src = if n >= 2 { frames[n - 2].def_source() } else { "NULL" };
         io.outf(format_args!("{} {}\n", top.call_line(), src));
         return 0;
-    }
-    let k: usize = match args[0].trim().parse() {
-        Ok(k) => k,
-        Err(_) => {
-            sh.err_kv2(io, "caller", &args[0], "invalid number");
-            return 2;
-        }
     };
     if k + 2 > n {
         return 1;
@@ -5290,8 +7089,13 @@ fn times_builtin(io: &Io) -> i32 {
     0
 }
 
-fn describe_cmd_ex(sh: &Shell, n: &str, skip_funcs: bool) -> Option<(String, String)> {
-    // (kind, path-ish)
+fn describe_cmd_ex(sh: &Shell, n: &str, skip_funcs: bool, check_aliases: bool) -> Option<(String, String)> {
+    // (kind, path-ish or alias value)
+    if check_aliases && sh.opts.expand_aliases {
+        if let Some(val) = sh.rare.as_deref().and_then(|r| r.aliases.get(n)) {
+            return Some(("alias".into(), val.clone()));
+        }
+    }
     const KW: &[&str] = &["if", "then", "else", "elif", "fi", "case", "esac", "for", "while", "until", "do", "done", "function", "[[", "]]", "{", "}", "!", "in", "time"];
     if KW.contains(&n) {
         return Some(("keyword".into(), n.into()));
@@ -5299,7 +7103,7 @@ fn describe_cmd_ex(sh: &Shell, n: &str, skip_funcs: bool) -> Option<(String, Str
     if !skip_funcs && sh.funcs.contains_key(n) {
         return Some(("function".into(), n.into()));
     }
-    if is_builtin(n) {
+    if sh.is_builtin_enabled(n) {
         return Some(("builtin".into(), n.into()));
     }
     match sh.resolve_command(n) {
@@ -5422,7 +7226,7 @@ fn hash_builtin(sh: &mut Shell, args: &[String], io: &Io) -> i32 {
         return 0;
     }
     for n in names {
-        if is_builtin(n) || sh.funcs.contains_key(n) {
+        if sh.is_builtin_enabled(n) || sh.funcs.contains_key(n) {
             continue;
         }
         if let Some(p) = sh.all_path_hits(n).into_iter().next() {
@@ -5468,21 +7272,28 @@ fn type_builtin(sh: &mut Shell, name: &str, args: &[String], io: &Io) -> i32 {
         ai += 1;
     }
     let quiet_missing = name != "type" || tflag || pflag;
-    let emit = |a: &str, kind: &str, p: &str, tflag: bool, pflag: bool, allow_which_fallback: bool| {
+    let mut out = String::new();
+    let emit = |out: &mut String, a: &str, kind: &str, p: &str, tflag: bool, pflag: bool, allow_which_fallback: bool| {
         if name == "which" || pflag {
             if kind == "file" || kind == "applet" {
-                io.out(p);
-                io.out("\n");
+                out.push_str(p);
+                out.push('\n');
             } else if allow_which_fallback && name == "which" {
-                io.out(a);
-                io.out("\n");
+                out.push_str(a);
+                out.push('\n');
             }
         } else if tflag {
-            io.out(if kind == "applet" { "file" } else { kind });
-            io.out("\n");
+            out.push_str(if kind == "applet" { "file" } else { kind });
+            out.push('\n');
         } else {
-            io.out(a);
-            io.out(match kind {
+            out.push_str(a);
+            if kind == "alias" {
+                out.push_str(" is aliased to `");
+                out.push_str(p);
+                out.push_str("'\n");
+                return;
+            }
+            out.push_str(match kind {
                 "keyword" => " is a shell keyword\n",
                 "function" => " is a function\n",
                 "builtin" => " is a shell builtin\n",
@@ -5491,11 +7302,11 @@ fn type_builtin(sh: &mut Shell, name: &str, args: &[String], io: &Io) -> i32 {
             });
             if kind == "function" {
                 if let Some(entry) = sh.funcs.get(a) {
-                    io.out(&format_func_entry(a, entry));
+                    out.push_str(&format_func_entry(a, entry));
                 }
             } else if !matches!(kind, "keyword" | "builtin" | "applet") {
-                io.out(p);
-                io.out("\n");
+                out.push_str(p);
+                out.push('\n');
             }
         }
     };
@@ -5517,10 +7328,10 @@ fn type_builtin(sh: &mut Shell, name: &str, args: &[String], io: &Io) -> i32 {
                 }
                 for p in hits {
                     if tflag {
-                        io.out("file\n");
+                        out.push_str("file\n");
                     } else {
-                        io.out(&p);
-                        io.out("\n");
+                        out.push_str(&p);
+                        out.push('\n');
                     }
                 }
             }
@@ -5528,6 +7339,11 @@ fn type_builtin(sh: &mut Shell, name: &str, args: &[String], io: &Io) -> i32 {
         }
         if aflag {
             let mut all: Vec<(String, String)> = vec![];
+            if name != "which" && sh.opts.expand_aliases {
+                if let Some(val) = sh.rare.as_deref().and_then(|r| r.aliases.get(a.as_str())) {
+                    all.push(("alias".into(), val.clone()));
+                }
+            }
             const KW: &str = "if then else elif fi case esac for while until do done function [[ ]] { } ! in time";
             if KW.split(' ').any(|x| x == a.as_str()) {
                 all.push(("keyword".into(), a.clone()));
@@ -5535,30 +7351,30 @@ fn type_builtin(sh: &mut Shell, name: &str, args: &[String], io: &Io) -> i32 {
             if !fflag && sh.funcs.contains_key(a.as_str()) {
                 all.push(("function".into(), a.clone()));
             }
-            if is_builtin(a) {
+            if sh.is_builtin_enabled(a) {
                 all.push(("builtin".into(), a.clone()));
             }
-            if !a.contains('/') {
-                let path_hits = sh.all_path_hits(a);
-                if path_hits.is_empty() {
-                    match sh.resolve_command(a) {
-                        crate::shell::Resolved::Applet => all.push(("applet".into(), a.clone())),
-                        crate::shell::Resolved::SelfShell => {
-                            if let Ok(p) = std::env::current_exe() {
-                                all.push(("file".into(), path::to_posix(&p)));
-                            }
+            let has_sep = a.contains('/') || (path::IS_WIN && a.contains('\\'));
+            if !has_sep {
+                match sh.resolve_command(a) {
+                    crate::shell::Resolved::Applet => all.push(("applet".into(), a.clone())),
+                    crate::shell::Resolved::SelfShell => {
+                        if let Ok(p) = std::env::current_exe() {
+                            all.push(("file".into(), path::to_posix(&p)));
                         }
-                        _ => {}
                     }
-                } else {
-                    for p in path_hits {
-                        let p = path::to_posix(&p);
-                        if !all.iter().any(|(_, q)| *q == p) {
-                            all.push(("file".into(), p));
-                        }
+                    _ => {}
+                }
+                for p in sh.all_path_hits(a) {
+                    let p = path::to_posix(&p);
+                    let dup = all.iter().any(|(k, q)| {
+                        k == "file" && if path::IS_WIN { q.eq_ignore_ascii_case(&p) } else { *q == p }
+                    });
+                    if !dup {
+                        all.push(("file".into(), p));
                     }
                 }
-            } else if let Some(d) = describe_cmd_ex(sh, a, fflag) {
+            } else if let Some(d) = describe_cmd_ex(sh, a, fflag, false) {
                 all.push(d);
             }
             if all.is_empty() {
@@ -5568,25 +7384,28 @@ fn type_builtin(sh: &mut Shell, name: &str, args: &[String], io: &Io) -> i32 {
                 st = 1;
             }
             for (kind, p) in all {
-                emit(a, &kind, &p, tflag, pflag, false);
+                emit(&mut out, a, &kind, &p, tflag, pflag, false);
             }
             continue;
         }
-        match describe_cmd_ex(sh, a, fflag) {
+        match describe_cmd_ex(sh, a, fflag, name != "which") {
             None => {
                 if !quiet_missing {
                     sh.err_kv2(io, "type", &(a), "not found");
                 }
                 st = 1;
             }
-            Some((kind, p)) => emit(a, &kind, &p, tflag, pflag, true),
+            Some((kind, p)) => emit(&mut out, a, &kind, &p, tflag, pflag, true),
         }
+    }
+    if !out.is_empty() && write_stdout(sh, name, io, out.as_bytes()) != 0 {
+        st = 1;
     }
     st
 }
 
 #[inline(never)]
-fn command_builtin(sh: &mut Shell, args: &[String], io: &Io) -> R<i32> {
+fn command_builtin(sh: &mut Shell, args: &[String], io: &mut Io) -> R<i32> {
     let mut i = 0;
     let mut v = false;
     let mut vv = false;
@@ -5616,11 +7435,13 @@ fn command_builtin(sh: &mut Shell, args: &[String], io: &Io) -> R<i32> {
     if v || vv {
         let mut any_found = false;
         for a in rest {
-            match describe_cmd_ex(sh, a, false) {
+            match describe_cmd_ex(sh, a, false, true) {
                 Some((kind, p)) => {
                     any_found = true;
                     if vv {
-                        if kind == "function" {
+                        if kind == "alias" {
+                            io.outf(format_args!("{} is aliased to `{}'\n", a, p));
+                        } else if kind == "function" {
                             io.outf(format_args!("{} is a function\n", a));
                             if let Some(entry) = sh.funcs.get(a) {
                                 io.out(&format_func_entry(a, entry));
@@ -5628,6 +7449,8 @@ fn command_builtin(sh: &mut Shell, args: &[String], io: &Io) -> R<i32> {
                         } else {
                             io.outf(format_args!("{} is {}\n", a, if kind == "file" { p } else { format!("a shell {}", kind) }));
                         }
+                    } else if kind == "alias" {
+                        io.outf(format_args!("alias {}={}\n", a, quote_alias_val(&p)));
                     } else {
                         io.outf(format_args!("{}\n", if kind == "file" { p } else { a.clone() }));
                     }
@@ -5642,10 +7465,82 @@ fn command_builtin(sh: &mut Shell, args: &[String], io: &Io) -> R<i32> {
         return Ok(if any_found { 0 } else { 1 });
     }
     // run skipping functions
-    if is_builtin(&rest[0]) {
+    if sh.is_builtin_enabled(&rest[0]) {
         return run(sh, rest, io);
     }
     sh.run_external(rest, &[], io)
+}
+
+#[inline(never)]
+fn enable_builtin(sh: &mut Shell, args: &[String], io: &Io) -> i32 {
+    let (mut disable, mut all, mut print, mut special_only) = (false, false, false, false);
+    let mut names: Vec<&str> = Vec::new();
+    let mut i = 0;
+    let mut done = false;
+    while i < args.len() {
+        let a = args[i].as_str();
+        if !done && a == "--" {
+            done = true;
+        } else if !done && a.starts_with('-') && a.len() > 1 {
+            for c in a[1..].chars() {
+                match c {
+                    'n' => disable = true,
+                    'a' => all = true,
+                    'p' => print = true,
+                    's' => special_only = true,
+                    'f' | 'd' => {
+                        sh.errf(io, format_args!("enable: -{}: dynamic loading not supported", c));
+                        return 1;
+                    }
+                    _ => {
+                        sh.errf(io, format_args!("enable: -{}: invalid option", c));
+                        return 2;
+                    }
+                }
+            }
+        } else {
+            done = true;
+            names.push(a);
+        }
+        i += 1;
+    }
+    if names.is_empty() || print {
+        let mut out = String::new();
+        for b in BUILTINS.split_ascii_whitespace() {
+            if special_only && !is_special_builtin(b) {
+                continue;
+            }
+            let enabled = sh.is_builtin_enabled(b);
+            if all || (disable && !enabled) || (!disable && enabled) {
+                if enabled {
+                    out.push_str("enable ");
+                } else {
+                    out.push_str("enable -n ");
+                }
+                out.push_str(b);
+                out.push('\n');
+            }
+        }
+        io.out(&out);
+        return 0;
+    }
+    let mut st = 0;
+    for n in names {
+        if !is_builtin(n) {
+            sh.err_kv2(io, "enable", n, "not a shell builtin");
+            st = 1;
+            continue;
+        }
+        if disable {
+            let dis = &mut sh.rare.get_or_insert_with(Default::default).disabled_builtins;
+            if !dis.iter().any(|x| x == n) {
+                dis.push(n.to_string());
+            }
+        } else if let Some(r) = sh.rare.as_deref_mut() {
+            r.disabled_builtins.retain(|x| x != n);
+        }
+    }
+    st
 }
 
 // ----------------------------------------------------------------- trap
@@ -5682,27 +7577,48 @@ fn trap_display(n: &str) -> String {
 #[inline(never)]
 fn trap(sh: &mut Shell, args: &[String], io: &Io) -> i32 {
     let mut args: Vec<String> = args.to_vec();
-    if args.first().map(|a| a == "--").unwrap_or(false) {
+    let had_dd = args.first().is_some_and(|a| a == "--");
+    if had_dd {
         args.remove(0);
     }
-    if args.is_empty() || args[0] == "-p" || args[0] == "-P" {
-        let want: Vec<String> = args.iter().skip(1).filter_map(|a| trap_name(a)).collect();
+    if args.is_empty() || (!had_dd && (args[0] == "-p" || args[0] == "-P")) {
+        let mut p_args: &[String] = if args.is_empty() { &[] } else { &args[1..] };
+        if p_args.first().is_some_and(|a| a == "--") {
+            p_args = &p_args[1..];
+        }
+        let mut want: Vec<String> = Vec::new();
+        let mut st = 0;
+        for a in p_args {
+            match trap_name(a) {
+                Some(n) => want.push(n),
+                None => {
+                    sh.err_kv2(io, "trap", &(a), "invalid signal specification");
+                    st = 1;
+                }
+            }
+        }
         let src_map = if sh.subshell > 0 {
             sh.rare.as_deref().filter(|r| !r.subshell_traps.is_empty()).map(|r| &r.subshell_traps).unwrap_or(&sh.traps)
         } else {
             &sh.traps
         };
-        let mut v: Vec<(&String, &String)> = src_map.iter().filter(|(k, _)| want.is_empty() || want.contains(k)).collect();
+        let mut v: Vec<(&String, &String)> = if p_args.is_empty() {
+            src_map.iter().collect()
+        } else {
+            src_map.iter().filter(|(k, _)| want.contains(k)).collect()
+        };
         crate::applets::sort_cold(&mut v, |a, b| trap_sort_key(a.0).cmp(&trap_sort_key(b.0)));
         let mut out = String::new();
         for (sig, cmd) in v {
             use std::fmt::Write as _;
             let _ = writeln!(out, "trap -- '{}' {}", cmd.replace('\'', "'\\''"), trap_display(sig));
         }
-        io.out(&out);
-        return 0;
+        if !out.is_empty() && write_stdout(sh, "trap", io, out.as_bytes()) != 0 {
+            st = 1;
+        }
+        return st;
     }
-    if args[0] == "-l" {
+    if !had_dd && args[0] == "-l" {
         list_signals(io);
         return 0;
     }
@@ -5722,8 +7638,10 @@ fn trap(sh: &mut Shell, args: &[String], io: &Io) -> i32 {
     for s in sigs {
         match trap_name(s) {
             Some(name) => {
-                if name == "DEBUG" {
+                if name == "DEBUG" && (action.is_some() || sh.traps.contains_key("DEBUG")) {
                     sh.trap_debug_gen = sh.trap_debug_gen.wrapping_add(1);
+                } else if name == "ERR" && (action.is_some() || sh.traps.contains_key("ERR")) {
+                    sh.trap_err_gen = sh.trap_err_gen.wrapping_add(1);
                 }
                 match &action {
                     None => {
@@ -5733,6 +7651,7 @@ fn trap(sh: &mut Shell, args: &[String], io: &Io) -> i32 {
                         sh.traps.insert(name, a.clone());
                     }
                 }
+                sh.sync_proc_traps();
             }
             None => {
                 sh.err_kv2(io, "trap", &(s), "invalid signal specification");
@@ -5747,6 +7666,7 @@ fn trap(sh: &mut Shell, args: &[String], io: &Io) -> i32 {
 
 #[inline(never)]
 fn getopts(sh: &mut Shell, args: &[String], io: &Io) -> i32 {
+    let args = if args.first().is_some_and(|a| a == "--") { &args[1..] } else { args };
     if args.len() < 2 {
         sh.errmsg(io, "getopts: usage: getopts optstring name [arg ...]");
         return 2;
@@ -5859,7 +7779,8 @@ fn getopts(sh: &mut Shell, args: &[String], io: &Io) -> i32 {
 }
 
 #[inline(never)]
-fn wait_builtin(sh: &mut Shell, mut args: &[String], io: &Io) -> R<i32> {
+fn wait_builtin(sh: &mut Shell, mut args: &[String], io: &mut Io) -> R<i32> {
+    crate::shell::flush_out();
     let (mut any, mut dest) = (false, None);
     while let Some((arg, rest)) = args.split_first() {
         if !arg.starts_with('-') || arg == "-" { break; }
@@ -5935,16 +7856,49 @@ fn wait_builtin(sh: &mut Shell, mut args: &[String], io: &Io) -> R<i32> {
                 result = Some(res);
                 break;
             }
+            if let Some(sig) = crate::proc::peek_unignored_signal() {
+                sh.check_pending_signals(io)?;
+                return Ok(128 + sig);
+            }
             std::thread::sleep(std::time::Duration::from_millis(2));
         }
     } else if args.is_empty() {
-        sh.jobs.wait_all();
+        while !sh.jobs.list.is_empty() {
+            if let Some(sig) = crate::proc::peek_unignored_signal() {
+                sh.check_pending_signals(io)?;
+                return Ok(128 + sig);
+            }
+            let mut progressed = false;
+            let mut i = 0;
+            while i < sh.jobs.list.len() {
+                if sh.jobs.list[i].poll() {
+                    let _ = sh.jobs.reap(i);
+                    progressed = true;
+                } else {
+                    i += 1;
+                }
+            }
+            if !sh.jobs.list.is_empty() && !progressed {
+                std::thread::sleep(std::time::Duration::from_millis(2));
+            }
+        }
+        sh.jobs.clear_done();
         return Ok(0);
     } else {
         for id in args {
-            result = match sh.jobs.find(id) {
-                Some(i) => Some(sh.jobs.reap(i)),
-                None => sh.jobs.completed(id),
+            result = if let Some(i) = sh.jobs.find(id) {
+                loop {
+                    if let Some(sig) = crate::proc::peek_unignored_signal() {
+                        sh.check_pending_signals(io)?;
+                        return Ok(128 + sig);
+                    }
+                    if sh.jobs.list[i].poll() {
+                        break Some(sh.jobs.reap(i));
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(2));
+                }
+            } else {
+                sh.jobs.completed(id)
             };
             if let Some((pid, _)) = result {
                 if sh.opts.posix { sh.jobs.forget(pid); }
@@ -6000,6 +7954,9 @@ fn jobs_builtin(sh: &mut Shell, args: &[String], io: &Io) -> i32 {
     let mut out = String::new();
     let mut done = vec![];
     for i in 0..n {
+        if j.list[i].procsub {
+            continue;
+        }
         if !specs.is_empty() && !specs.iter().any(|s| j.find(s) == Some(i)) {
             continue;
         }
@@ -6169,6 +8126,7 @@ fn kill(sh: &mut Shell, args: &[String], io: &Io) -> i32 {
                 Some(cmd) if cmd.is_empty() => continue, // ignored
                 Some(cmd) => {
                     crate::shell::SIG_TRAP_PENDING.with(|p| p.borrow_mut().push(cmd));
+                    crate::shell::SELF_SIG_ANY.store(true, std::sync::atomic::Ordering::Relaxed);
                     continue;
                 }
                 None => {
@@ -6176,6 +8134,7 @@ fn kill(sh: &mut Shell, args: &[String], io: &Io) -> i32 {
                         continue; // CHLD CONT URG WINCH: ignored by default
                     }
                     crate::shell::SELF_SIGNAL.with(|s| s.set(sig));
+                    crate::shell::SELF_SIG_ANY.store(true, std::sync::atomic::Ordering::Relaxed);
                     continue;
                 }
             }
@@ -6199,6 +8158,130 @@ fn kill(sh: &mut Shell, args: &[String], io: &Io) -> i32 {
             if sig != 0 {
                 sh.errf(io, format_args!("kill: ({}) - No such process", pid));
             }
+            st = 1;
+        }
+    }
+    st
+}
+
+fn quote_alias_val(v: &str) -> String {
+    let mut out = String::with_capacity(v.len() + 2);
+    out.push('\'');
+    for c in v.chars() {
+        if c == '\'' {
+            out.push_str("'\\''");
+        } else {
+            out.push(c);
+        }
+    }
+    out.push('\'');
+    out
+}
+
+#[inline(never)]
+fn alias_builtin(sh: &mut Shell, args: &[String], io: &Io) -> i32 {
+    let mut i = 0;
+    let mut print_all = false;
+    while i < args.len() {
+        let a = &args[i];
+        if a == "--" {
+            i += 1;
+            break;
+        }
+        if a == "-p" {
+            print_all = true;
+            i += 1;
+        } else if a.starts_with('-') && a.len() > 1 {
+            sh.err_kv2(io, "alias", a, "invalid option");
+            return 2;
+        } else {
+            break;
+        }
+    }
+    let rest = &args[i..];
+    if rest.is_empty() || print_all {
+        if let Some(r) = sh.rare.as_deref() {
+            let mut pairs: Vec<(&String, &String)> = r.aliases.iter().collect();
+            crate::applets::sort_cold(&mut pairs, |a, b| a.0.cmp(b.0));
+            for (k, v) in pairs {
+                io.outf(format_args!("alias {}={}\n", k, quote_alias_val(v)));
+            }
+        }
+        if rest.is_empty() {
+            return 0;
+        }
+    }
+    let mut st = 0;
+    for a in rest {
+        if let Some(eq) = a.find('=') {
+            if eq > 0 {
+                let name = &a[..eq];
+                let val = &a[eq + 1..];
+                if name.contains('/') || name.contains('$') || name.contains('`') || name.contains('\'') || name.contains('"') {
+                    sh.err_kv2(io, "alias", name, "invalid alias name");
+                    st = 1;
+                } else {
+                    sh.rare
+                        .get_or_insert_with(Default::default)
+                        .aliases
+                        .insert(name.to_string(), val.to_string());
+                }
+                continue;
+            }
+        }
+        match sh.rare.as_deref().and_then(|r| r.aliases.get(a)) {
+            Some(v) => {
+                io.outf(format_args!("alias {}={}\n", a, quote_alias_val(v)));
+            }
+            None => {
+                sh.err_kv2(io, "alias", a, "not found");
+                st = 1;
+            }
+        }
+    }
+    st
+}
+
+#[inline(never)]
+fn unalias_builtin(sh: &mut Shell, args: &[String], io: &Io) -> i32 {
+    let mut i = 0;
+    let mut clear_all = false;
+    while i < args.len() {
+        let a = &args[i];
+        if a == "--" {
+            i += 1;
+            break;
+        }
+        if a == "-a" {
+            clear_all = true;
+            i += 1;
+        } else if a.starts_with('-') && a.len() > 1 {
+            sh.err_kv2(io, "unalias", a, "invalid option");
+            return 2;
+        } else {
+            break;
+        }
+    }
+    if clear_all {
+        if let Some(r) = sh.rare.as_deref_mut() {
+            r.aliases.clear();
+        }
+        return 0;
+    }
+    let rest = &args[i..];
+    if rest.is_empty() {
+        sh.errmsg(io, "unalias: usage: unalias [-a] name [name ...]");
+        return 2;
+    }
+    let mut st = 0;
+    for a in rest {
+        let removed = sh
+            .rare
+            .as_deref_mut()
+            .and_then(|r| r.aliases.remove(a))
+            .is_some();
+        if !removed {
+            sh.err_kv2(io, "unalias", a, "not found");
             st = 1;
         }
     }

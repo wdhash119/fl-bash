@@ -185,23 +185,23 @@ CASES = [
     (["-c", "with_entries(.value |= . * 2)"], '{"a":1}'),
     (["-c", ".[] |= empty"], '[1,2,3]'),
     (["-c", "to_entries | map(.value += 1) | from_entries"], '{"a":1,"b":2}'),
+    (["\"\\(.a)\""], '{"a":1}'),
+    (["-c", ".a.b[1:2]"], DOC),
+    (["if . then 1 else 2 end"], '1'),
+    (["tostring"], '1'),
+    (["reduce .[] as $x (0; . + $x)"], '[1,2]'),
+    ([".. | numbers"], '[1]'),
+    ([".[] as $x | $x"], '[1]'),
+    (["@csv"], '[1]'),
 ]
 
 # Syntax we deliberately do not support: only "exit 3 + jq: error: unsupported" is required.
 UNSUPPORTED = [
-    (["reduce .[] as $x (0; . + $x)"], '[1,2]'),
-    ([".. | numbers"], '[1]'),
     (["def f: .; f"], '1'),
-    (["\"\\(.a)\""], '{"a":1}'),
-    (["-c", ".a.b[1:2]"], DOC),
-    (["if . then 1 else 2 end"], '1'),
-    ([".[] as $x | $x"], '[1]'),
-    (["tostring"], '1'),
-    (["@csv"], '[1]'),
     (["-c", ".a ?// .b"], '{}'),
 ]
 OPT_UNSUPPORTED = [
-    (["--tab", "."], '1'),
+    (["--stream", "."], '1'),
 ]
 
 def run_flash(fsh, args, stdin):

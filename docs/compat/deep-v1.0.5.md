@@ -1,5 +1,7 @@
 # v1.0.5 深度组合续测（Windows x64）
 
+> **历史快照（已归档）**：本文记录 `v1.0.5` 发布包深度组合续测基线，正文保留历史实测数据；最新现状见 [docs/compat/README.md](README.md)。
+
 > **修复状态（`main`，未发布）**：本文记录的是 `v1.0.5` 发布包实测基线；下述全部 **61/61** 条引擎行为差异（10 项根因）已在 `main` 分支修复并纳入 [compat_regressions.rs](../../tests/compat_regressions.rs)（`deep-` 200 项行为差异 `61 → 0`，Windows Dist 体积 `1,805,312 B → 1,804,288 B`）。[MCP](#mcp) 一节的 `ENAMETOOLONG` 属 Node 适配层启动路径，待后续单独处理。
 
 本轮只测试发布包，不修改解释器。候选为 [发布基线](README.md) 的 Windows x64 二进制，两个安装目录的 SHA-256 均为 `1c960fe08ef0d73b690feba18beded6b2fa7413e94c0829d7a771bdcd09cc85b`。参照为 Git for Windows Bash 5.3.15 和 WSL Ubuntu 24.04 的 GNU Bash 5.2.21，使用 `C.UTF-8`、UTC。**WSL 只运行参照，不是 Linux 版 flash-sh 的测试结果。**

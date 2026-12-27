@@ -199,7 +199,7 @@ fn parse_cmp_skip(s: &str) -> Option<(u64, u64)> {
 }
 
 #[inline(never)]
-pub fn cmp(args: &[String], io: &Io, cwd: &Path) -> i32 {
+pub fn cmp_with_locale(args: &[String], io: &Io, cwd: &Path, c_locale: bool) -> i32 {
     let mut silent = false;
     let mut verbose = false;
     let mut bytes = false;
@@ -328,7 +328,7 @@ pub fn cmp(args: &[String], io: &Io, cwd: &Path) -> i32 {
         err_io(io, "cmp", &n2, &e);
         return 2;
     }
-    cmp_readers(&mut i1, &mut i2, &n1, &n2, silent, verbose, bytes, limit, io)
+    cmp_readers(&mut i1, &mut i2, &n1, &n2, silent, verbose, bytes, limit, c_locale, io)
 }
 
 fn cmp_write_out(io: &Io, s: &str) -> Result<(), i32> {
@@ -354,6 +354,7 @@ fn cmp_readers(
     verbose: bool,
     bytes: bool,
     limit: Option<u64>,
+    c_locale: bool,
     io: &Io,
 ) -> i32 {
     use std::fmt::Write as _;
@@ -390,12 +391,13 @@ fn cmp_readers(
             }
             if !silent {
                 let short = if l1 == 0 { n1 } else { n2 };
+                let (lq, rq) = if c_locale { ("'", "'") } else { ("\u{2018}", "\u{2019}") };
                 if byte == 0 {
-                    io.errf(format_args!("cmp: EOF on {} which is empty\n", short));
+                    io.errf(format_args!("cmp: EOF on {}{}{} which is empty\n", lq, short, rq));
                 } else if last == b'\n' {
-                    io.errf(format_args!("cmp: EOF on {} after byte {}, line {}\n", short, byte, line - 1));
+                    io.errf(format_args!("cmp: EOF on {}{}{} after byte {}, line {}\n", lq, short, rq, byte, line - 1));
                 } else {
-                    io.errf(format_args!("cmp: EOF on {} after byte {}, in line {}\n", short, byte, line));
+                    io.errf(format_args!("cmp: EOF on {}{}{} after byte {}, in line {}\n", lq, short, rq, byte, line));
                 }
             }
             if !out.is_empty() {

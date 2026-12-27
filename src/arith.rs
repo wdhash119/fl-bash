@@ -17,6 +17,14 @@ pub trait ArithEnv {
     fn get_key(&mut self, _name: &str, _key: &str) -> Result<Option<String>, String> {
         Ok(None)
     }
+    /// Fast path: associative array element value when it is a plain decimal integer (zero copy).
+    fn get_key_int_fast(&self, _name: &str, _key: &str) -> Option<i64> {
+        None
+    }
+    /// Fast path: indexed array element value when it is a plain decimal integer (zero copy).
+    fn get_arr_int_fast(&self, _name: &str, _idx: i64) -> Option<i64> {
+        None
+    }
     fn set_key(&mut self, _name: &str, _key: &str, _v: i64) -> Result<(), String> {
         Ok(())
     }
@@ -42,25 +50,29 @@ fn key_text(e: &E, env: &mut dyn ArithEnv, d: usize) -> Result<String, EvE> {
     })
 }
 
-fn val_of(s: Option<String>, name: &str, env: &mut dyn ArithEnv, depth: usize) -> Result<i64, String> {
+fn val_of(s: Option<String>, name: &str, env: &mut dyn ArithEnv, depth: usize) -> Result<i64, EvE> {
     match s {
         None => {
             if env.nounset() {
-                Err(format!("{}: unbound variable", name))
+                Err(EvE::Plain(format!("{}: unbound variable", name)))
             } else {
                 Ok(0)
             }
         }
         Some(s) => {
             let t = s.trim();
-            let digits = t.strip_prefix('-').unwrap_or(t);
+            let digits = t.strip_prefix(['-', '+']).unwrap_or(t);
             let octal_like = digits.len() > 1 && digits.starts_with('0');
             if t.is_empty() {
                 Ok(0)
             } else if let (false, Ok(n)) = (octal_like, t.parse::<i64>()) {
                 Ok(n)
             } else {
-                eval_depth(&s, env, depth + 1)
+                match eval_depth_cmd(&s, env, depth + 1) {
+                    Ok(v) => Ok(v),
+                    Err((m, true)) => Err(EvE::Sub(m)),
+                    Err((m, false)) => Err(EvE::Plain(m)),
+                }
             }
         }
     }
@@ -110,9 +122,12 @@ struct XErr {
 
 /// Errors while evaluating: positioned ones are formatted with the expression; others
 /// (readonly, unbound, errors of a nested expression held in a variable) are passed through.
+/// `Sub` marks an error raised while evaluating an array subscript `a[SUB]` (bash prints it
+/// without the `((:`/`let:` prefix and aborts the command/line like an integer-assignment error).
 enum EvE {
     At(&'static str, u32),
     Plain(String),
+    Sub(String),
 }
 
 impl From<String> for EvE {
@@ -284,7 +299,7 @@ fn lex(s: &str) -> (Vec<T>, Vec<u32>) {
             }
         }
         if !found {
-            out.push(T::Bad("syntax error: invalid arithmetic operator", c.len() as u32));
+            out.push(T::Bad("arithmetic syntax error: invalid arithmetic operator", c.len() as u32));
             break;
         }
     }
@@ -345,8 +360,8 @@ impl P {
     /// `operand expected` for unknown operator characters, but keeps specific
     /// diagnostics (value too great for base, bad array subscript) as they are.
     fn bad_operand(&self, m: &'static str, end: u32) -> XErr {
-        if m == "syntax error: invalid arithmetic operator" {
-            XErr { msg: "syntax error: operand expected", at: self.lasttp() as usize, end: None }
+        if m == "arithmetic syntax error: invalid arithmetic operator" {
+            XErr { msg: "arithmetic syntax error: operand expected", at: self.lasttp() as usize, end: None }
         } else {
             XErr { msg: m, at: self.lasttp() as usize, end: Some(end as usize) }
         }
@@ -414,7 +429,7 @@ impl P {
             if self.peek().is_none() {
                 return self.err("expression expected");
             }
-            let b = self.assign()?;
+            let b = self.ternary()?;
             return Ok(E::Tern(Box::new(c), Box::new(a), Box::new(b)));
         }
         Ok(c)
@@ -466,7 +481,7 @@ impl P {
                         let idx = self.subscript()?;
                         Ok(E::IncDec(true, o == "++", n, idx))
                     }
-                    _ => self.err("syntax error: operand expected"),
+                    _ => self.err("arithmetic syntax error: operand expected"),
                 }
             }
             _ => self.postfix(),
@@ -505,7 +520,7 @@ impl P {
             }
             _ => match self.peek() {
                 Some(T::Bad(m, end)) => Err(self.bad_operand(m, *end)),
-                _ => self.err("syntax error: operand expected"),
+                _ => self.err("arithmetic syntax error: operand expected"),
             },
         }
     }
@@ -542,7 +557,7 @@ pub fn compile(src: &str) -> Result<Option<Compiled>, String> {
     let parsed = (|| {
         let e = p.comma()?;
         if p.i < p.t.len() {
-            return p.err("syntax error in expression");
+            return p.err("arithmetic syntax error in expression");
         }
         Ok(e)
     })();
@@ -561,29 +576,358 @@ pub fn compile(src: &str) -> Result<Option<Compiled>, String> {
 }
 
 #[inline]
-pub fn eval_compiled(e: &Compiled, src: &str, env: &mut dyn ArithEnv) -> Result<i64, String> {
+pub fn eval_compiled_cmd(e: &Compiled, src: &str, env: &mut dyn ArithEnv) -> Result<i64, (String, bool)> {
     match ev(&e.0, env, 0) {
         Ok(v) => Ok(v),
-        Err(EvE::At(m, at)) => Err(fmt_err(src, m, at as usize)),
-        Err(EvE::Plain(s)) => Err(s),
+        Err(EvE::At(m, at)) => Err((fmt_err(src, m, at as usize), false)),
+        Err(EvE::Plain(s)) => Err((s, false)),
+        Err(EvE::Sub(s)) => Err((s, true)),
     }
 }
 
 pub fn eval(src: &str, env: &mut dyn ArithEnv) -> Result<i64, String> {
-    eval_depth(src, env, 0)
+    eval_depth_cmd(src, env, 0).map_err(|(m, _)| m)
+}
+
+pub fn eval_cmd(src: &str, env: &mut dyn ArithEnv) -> Result<i64, (String, bool)> {
+    eval_depth_cmd(src, env, 0)
 }
 
 fn eval_depth(src: &str, env: &mut dyn ArithEnv, depth: usize) -> Result<i64, String> {
-    if depth > 1024 {
-        return Err(fmt_err(src, "expression recursion level exceeded", 0));
+    eval_depth_cmd(src, env, depth).map_err(|(m, _)| m)
+}
+
+#[cold]
+#[inline(never)]
+fn eval_partial_comma_on_err(src: &str, env: &mut dyn ArithEnv, depth: usize) -> Option<(String, bool)> {
+    if depth >= 64 {
+        return None;
     }
-    let Some(e) = compile(src)? else {
-        return Ok(0);
+    let mut s = src.trim();
+    while let Some(rest) = s.strip_prefix('(') {
+        let b = rest.as_bytes();
+        let mut pd = 1usize;
+        let mut bd = 0usize;
+        let mut saw_comma_at_1 = false;
+        for &ch in b {
+            match ch {
+                b'[' => bd += 1,
+                b']' => bd = bd.saturating_sub(1),
+                b'(' if bd == 0 => pd += 1,
+                b')' if bd == 0 => {
+                    pd -= 1;
+                    if pd == 0 {
+                        break;
+                    }
+                }
+                b',' if bd == 0 && pd == 1 => saw_comma_at_1 = true,
+                _ => {}
+            }
+        }
+        if saw_comma_at_1 {
+            s = rest.trim_start();
+        } else {
+            break;
+        }
+    }
+    let b = s.as_bytes();
+    let mut pd = 0usize;
+    let mut bd = 0usize;
+    let mut start = 0usize;
+    let mut parts: Vec<&str> = Vec::new();
+    for (i, &ch) in b.iter().enumerate() {
+        match ch {
+            b'[' => bd += 1,
+            b']' => bd = bd.saturating_sub(1),
+            b'(' if bd == 0 => pd += 1,
+            b')' if bd == 0 => {
+                if pd == 0 {
+                    parts.push(&s[start..i]);
+                    start = b.len();
+                    break;
+                }
+                pd -= 1;
+            }
+            b',' if bd == 0 && pd == 0 => {
+                parts.push(&s[start..i]);
+                start = i + 1;
+            }
+            _ => {}
+        }
+    }
+    if start < b.len() {
+        parts.push(&s[start..]);
+    }
+    if parts.len() <= 1 {
+        // Also handle leading parenthesized sub-expression before a failing operator (e.g. `(a=1)+`):
+        // single-pass bash evaluates `(a=1)` before hitting the syntax error on `+`.
+        if s.starts_with('(') {
+            let mut pd = 0usize;
+            let mut bd = 0usize;
+            let mut close_at = None;
+            for (i, &ch) in b.iter().enumerate() {
+                match ch {
+                    b'[' => bd += 1,
+                    b']' => bd = bd.saturating_sub(1),
+                    b'(' if bd == 0 => pd += 1,
+                    b')' if bd == 0 => {
+                        pd -= 1;
+                        if pd == 0 {
+                            close_at = Some(i);
+                            break;
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            if let Some(ci) = close_at {
+                if !s[ci + 1..].trim().is_empty() {
+                    let lhs = &s[1..ci];
+                    return match compile(lhs) {
+                        Ok(Some(c)) => eval_compiled_cmd(&c, lhs, env).err(),
+                        Ok(None) => None,
+                        Err(_) => eval_partial_comma_on_err(lhs, env, depth + 1),
+                    };
+                }
+            }
+        }
+        return None;
+    }
+    for part in parts {
+        match compile(part) {
+            Ok(Some(c)) => {
+                if let Err(e) = eval_compiled_cmd(&c, part, env) {
+                    return Some(e);
+                }
+            }
+            Ok(None) => return None,
+            Err(_) => return eval_partial_comma_on_err(part, env, depth + 1),
+        }
+    }
+    None
+}
+
+#[inline]
+fn is_ident_start(b: u8) -> bool {
+    b.is_ascii_alphabetic() || b == b'_'
+}
+
+#[inline]
+fn is_ident_cont(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || b == b'_'
+}
+
+/// Zero-allocation fast evaluator for common simple arithmetic expressions
+/// (`NAME`, `NAME++`, `++NAME`, `NAME op INT|NAME`, `NAME +=|-=|= INT|NAME`, `INT op INT`).
+/// Returns `None` on anything complex, non-integer variables, div/mod by zero, or read-only
+/// mutations so the full parser/evaluator handles exact Bash diagnostics and semantics.
+#[inline]
+fn try_eval_fast(src: &str, env: &mut dyn ArithEnv) -> Option<Result<i64, (String, bool)>> {
+    let b = src.as_bytes();
+    let mut i = 0usize;
+    let mut end = b.len();
+    while i < end && is_ws(b[i]) {
+        i += 1;
+    }
+    while end > i && is_ws(b[end - 1]) {
+        end -= 1;
+    }
+    if i == end {
+        return Some(Ok(0));
+    }
+    let s = &src[i..end];
+    let sb = s.as_bytes();
+    if let Some(n) = plain_int(s) {
+        return Some(Ok(n));
+    }
+    // Prefix ++NAME / --NAME
+    if sb.len() >= 3 && ((sb[0] == b'+' && sb[1] == b'+') || (sb[0] == b'-' && sb[1] == b'-')) {
+        let inc = sb[0] == b'+';
+        let rest = s[2..].trim_start_matches(|c: char| is_ws(c as u8));
+        let rb = rest.as_bytes();
+        if !rb.is_empty() && is_ident_start(rb[0]) && rb[1..].iter().all(|&c| is_ident_cont(c)) {
+            if env.read_only() {
+                return None;
+            }
+            let cur = env.get_int_fast(rest)?;
+            let nv = if inc { cur.wrapping_add(1) } else { cur.wrapping_sub(1) };
+            return Some(match env.set_var(rest, None, nv) {
+                Ok(()) => Ok(nv),
+                Err(e) => Err((e, false)),
+            });
+        }
+        return None;
+    }
+    // Leading identifier or integer operand
+    let (lhs_name, lhs_val, mut p): (Option<&str>, Option<i64>, usize) = if is_ident_start(sb[0]) {
+        let mut j = 1usize;
+        while j < sb.len() && is_ident_cont(sb[j]) {
+            j += 1;
+        }
+        (Some(&s[..j]), None, j)
+    } else if sb[0].is_ascii_digit() || (sb[0] == b'-' && sb.get(1).is_some_and(|c| c.is_ascii_digit())) {
+        let mut j = if sb[0] == b'-' { 1 } else { 0 };
+        while j < sb.len() && sb[j].is_ascii_digit() {
+            j += 1;
+        }
+        let n = plain_int(&s[..j])?;
+        (None, Some(n), j)
+    } else {
+        return None;
+    };
+    while p < sb.len() && is_ws(sb[p]) {
+        p += 1;
+    }
+    if p == sb.len() {
+        let name = lhs_name?;
+        return env.get_int_fast(name).map(Ok);
+    }
+    // Postfix NAME++ / NAME--
+    if let Some(name) = lhs_name {
+        if &sb[p..] == b"++" || &sb[p..] == b"--" {
+            if env.read_only() {
+                return None;
+            }
+            let inc = sb[p] == b'+';
+            let cur = env.get_int_fast(name)?;
+            let nv = if inc { cur.wrapping_add(1) } else { cur.wrapping_sub(1) };
+            return Some(match env.set_var(name, None, nv) {
+                Ok(()) => Ok(cur),
+                Err(e) => Err((e, false)),
+            });
+        }
+    }
+    // Binary or simple assignment operator
+    let (op, op_len): (u8, usize) = match sb[p] {
+        b'+' if sb.get(p + 1) == Some(&b'=') => (b'A', 2), // +=
+        b'-' if sb.get(p + 1) == Some(&b'=') => (b'S', 2), // -=
+        b'=' if sb.get(p + 1) == Some(&b'=') => (b'E', 2), // ==
+        b'!' if sb.get(p + 1) == Some(&b'=') => (b'N', 2), // !=
+        b'<' if sb.get(p + 1) == Some(&b'=') => (b'L', 2), // <=
+        b'>' if sb.get(p + 1) == Some(&b'=') => (b'G', 2), // >=
+        b'+' if sb.get(p + 1) != Some(&b'+') => (b'+', 1),
+        b'-' if sb.get(p + 1) != Some(&b'-') => (b'-', 1),
+        b'*' if !matches!(sb.get(p + 1), Some(b'*' | b'=')) => (b'*', 1),
+        b'/' if sb.get(p + 1) != Some(&b'=') => (b'/', 1),
+        b'%' if sb.get(p + 1) != Some(&b'=') => (b'%', 1),
+        b'<' if sb.get(p + 1) != Some(&b'<') => (b'<', 1),
+        b'>' if sb.get(p + 1) != Some(&b'>') => (b'>', 1),
+        b'=' => (b'=', 1),
+        _ => return None,
+    };
+    p += op_len;
+    while p < sb.len() && is_ws(sb[p]) {
+        p += 1;
+    }
+    if p >= sb.len() {
+        return None;
+    }
+    let rhs_s = &s[p..];
+    let rhs_b = rhs_s.as_bytes();
+    let rv = if let Some(n) = plain_int(rhs_s) {
+        n
+    } else if is_ident_start(rhs_b[0]) && rhs_b[1..].iter().all(|&c| is_ident_cont(c)) {
+        env.get_int_fast(rhs_s)?
+    } else if rhs_b.len() >= 4 && rhs_b[rhs_b.len() - 1] == b']' && is_ident_start(rhs_b[0]) {
+        let lb = memchr::memchr(b'[', rhs_b)?;
+        if !rhs_b[1..lb].iter().all(|&c| is_ident_cont(c)) {
+            return None;
+        }
+        let arr_name = &rhs_s[..lb];
+        let sub = &rhs_s[lb + 1..rhs_s.len() - 1];
+        if env.is_assoc(arr_name) {
+            if sub.is_empty()
+                || sub.as_bytes().iter().any(|&c| matches!(c, b'\\' | b'$' | b'`' | b'[' | b']' | b'"' | b'\''))
+            {
+                return None;
+            }
+            env.get_key_int_fast(arr_name, sub)?
+        } else {
+            let sub_t = sub.trim();
+            let idx = if let Some(n) = plain_int(sub_t) {
+                n
+            } else if !sub_t.is_empty()
+                && is_ident_start(sub_t.as_bytes()[0])
+                && sub_t.as_bytes()[1..].iter().all(|&c| is_ident_cont(c))
+            {
+                env.get_int_fast(sub_t)?
+            } else {
+                return None;
+            };
+            env.get_arr_int_fast(arr_name, idx)?
+        }
+    } else {
+        return None;
+    };
+    if matches!(op, b'=' | b'A' | b'S') {
+        let name = lhs_name?;
+        if env.read_only() {
+            return None;
+        }
+        let nv = match op {
+            b'=' => rv,
+            b'A' => env.get_int_fast(name)?.wrapping_add(rv),
+            b'S' => env.get_int_fast(name)?.wrapping_sub(rv),
+            _ => unreachable!(),
+        };
+        return Some(match env.set_var(name, None, nv) {
+            Ok(()) => Ok(nv),
+            Err(e) => Err((e, false)),
+        });
+    }
+    let lv = match lhs_val {
+        Some(v) => v,
+        None => env.get_int_fast(lhs_name?)?,
+    };
+    let out = match op {
+        b'+' => lv.wrapping_add(rv),
+        b'-' => lv.wrapping_sub(rv),
+        b'*' => lv.wrapping_mul(rv),
+        b'/' => {
+            if rv == 0 || (lv == i64::MIN && rv == -1) {
+                return None;
+            }
+            lv / rv
+        }
+        b'%' => {
+            if rv == 0 || (lv == i64::MIN && rv == -1) {
+                return None;
+            }
+            lv % rv
+        }
+        b'<' => i64::from(lv < rv),
+        b'>' => i64::from(lv > rv),
+        b'L' => i64::from(lv <= rv),
+        b'G' => i64::from(lv >= rv),
+        b'E' => i64::from(lv == rv),
+        b'N' => i64::from(lv != rv),
+        _ => return None,
+    };
+    Some(Ok(out))
+}
+
+fn eval_depth_cmd(src: &str, env: &mut dyn ArithEnv, depth: usize) -> Result<i64, (String, bool)> {
+    if depth > 1024 {
+        return Err((fmt_err(src, "expression recursion level exceeded", 0), false));
+    }
+    if let Some(res) = try_eval_fast(src, env) {
+        return res;
+    }
+    let e = match compile(src) {
+        Ok(Some(e)) => e,
+        Ok(None) => return Ok(0),
+        Err(full_err) => {
+            if let Some(early) = eval_partial_comma_on_err(src, env, depth) {
+                return Err(early);
+            }
+            return Err((full_err, false));
+        }
     };
     match ev(&e.0, env, depth) {
         Ok(v) => Ok(v),
-        Err(EvE::At(m, at)) => Err(fmt_err(src, m, at as usize)),
-        Err(EvE::Plain(s)) => Err(s),
+        Err(EvE::At(m, at)) => Err((fmt_err(src, m, at as usize), false)),
+        Err(EvE::Plain(s)) => Err((s, false)),
+        Err(EvE::Sub(s)) => Err((s, true)),
     }
 }
 
@@ -627,8 +971,12 @@ fn ev(e: &E, env: &mut dyn ArithEnv, d: usize) -> Result<i64, EvE> {
         E::Num(n) => *n,
         E::Var(n, Some(x)) if env.is_assoc(n) => {
             let k = key_text(x, env, d)?;
-            let v = env.get_key(n, &k)?;
-            val_of(v, n, env, d)?
+            if let Some(v) = env.get_key_int_fast(n, &k) {
+                v
+            } else {
+                let v = env.get_key(n, &k)?;
+                val_of(v, n, env, d)?
+            }
         }
         E::Assign(op, name, Some(x), rhs, at) if env.is_assoc(name) => {
             if env.read_only() {
@@ -745,7 +1093,7 @@ fn ev(e: &E, env: &mut dyn ArithEnv, d: usize) -> Result<i64, EvE> {
             ev(a, env, d)?;
             ev(b, env, d)?
         }
-        E::SubSrc(t) => eval_depth(t, env, d + 1)?,
+        E::SubSrc(t) => eval_depth(t, env, d + 1).map_err(EvE::Sub)?,
     })
 }
 
@@ -768,7 +1116,7 @@ fn binop(op: &str, l: i64, r: i64) -> Result<i64, &'static str> {
             if r < 0 {
                 return Err("exponent less than 0");
             }
-            l.wrapping_pow(r.min(u32::MAX as i64) as u32)
+            wrapping_pow_u64(l, r as u64)
         }
         "<<" => l.wrapping_shl(r as u32),
         ">>" => l.wrapping_shr(r as u32),
@@ -781,8 +1129,406 @@ fn binop(op: &str, l: i64, r: i64) -> Result<i64, &'static str> {
         "&" => l & r,
         "^" => l ^ r,
         "|" => l | r,
-        _ => return Err("syntax error: invalid arithmetic operator"),
+        _ => return Err("arithmetic syntax error: invalid arithmetic operator"),
     })
+}
+
+#[inline]
+fn wrapping_pow_u64(mut base: i64, mut exp: u64) -> i64 {
+    if exp == 0 {
+        return 1;
+    }
+    if base == 1 {
+        return 1;
+    }
+    if base == -1 {
+        return if exp & 1 == 0 { 1 } else { -1 };
+    }
+    if base == 0 {
+        return 0;
+    }
+    let mut acc: i64 = 1;
+    while exp > 0 {
+        if (exp & 1) != 0 {
+            acc = acc.wrapping_mul(base);
+        }
+        exp >>= 1;
+        if exp > 0 {
+            base = base.wrapping_mul(base);
+        }
+    }
+    acc
+}
+
+/// Compact stack-machine opcodes for pure-integer `for ((...)); do ((...)); done` loops
+/// evaluated directly on a local `[i64; 8]` register file (zero HashMap lookups per iteration).
+#[derive(Clone, Copy, Debug)]
+enum RegOp {
+    Push(i64),
+    Load(u8),
+    Store(u8),
+    PreInc(u8),
+    PostInc(u8),
+    PreDec(u8),
+    PostDec(u8),
+    Neg,
+    Not,
+    BitNot,
+    Add,
+    Sub,
+    Mul,
+    Div,
+    Mod,
+    Pow,
+    Shl,
+    Shr,
+    Lt,
+    Le,
+    Gt,
+    Ge,
+    Eq,
+    Ne,
+    BitAnd,
+    BitXor,
+    BitOr,
+    Pop,
+    Jump(u32),
+    JumpIfZero(u32),
+    JumpIfNonZero(u32),
+}
+
+pub struct RegLoop {
+    pub vars: Vec<String>,
+    pub cond_written: u8,
+    pub iter_written: u8,
+    cond_ops: Vec<RegOp>,
+    step_ops: Option<Vec<RegOp>>,
+    body_ops: Option<Vec<RegOp>>,
+}
+
+fn reg_special_var(name: &str) -> bool {
+    matches!(
+        name,
+        "RANDOM" | "SRANDOM" | "EPOCHSECONDS" | "EPOCHREALTIME" | "_" | "SECONDS" | "LINENO"
+        | "BASHPID" | "BASH_SUBSHELL" | "FUNCNAME" | "BASH_SOURCE" | "BASH_LINENO"
+        | "SHELLOPTS" | "BASHOPTS" | "DIRSTACK" | "BASH_EXECUTION_STRING"
+        | "OPTIND" | "PATH" | "IFS" | "FUNCNEST"
+    )
+}
+
+fn intern_reg(vars: &mut Vec<String>, name: &str) -> Option<u8> {
+    if reg_special_var(name) {
+        return None;
+    }
+    if let Some(pos) = vars.iter().position(|v| v == name) {
+        return Some(pos as u8);
+    }
+    if vars.len() >= 8 {
+        return None;
+    }
+    let idx = vars.len() as u8;
+    vars.push(name.to_string());
+    Some(idx)
+}
+
+fn bin_to_reg_op(op: &str) -> Option<RegOp> {
+    Some(match op {
+        "+" => RegOp::Add,
+        "-" => RegOp::Sub,
+        "*" => RegOp::Mul,
+        "/" => RegOp::Div,
+        "%" => RegOp::Mod,
+        "**" => RegOp::Pow,
+        "<<" => RegOp::Shl,
+        ">>" => RegOp::Shr,
+        "<" => RegOp::Lt,
+        "<=" => RegOp::Le,
+        ">" => RegOp::Gt,
+        ">=" => RegOp::Ge,
+        "==" => RegOp::Eq,
+        "!=" => RegOp::Ne,
+        "&" => RegOp::BitAnd,
+        "^" => RegOp::BitXor,
+        "|" => RegOp::BitOr,
+        _ => return None,
+    })
+}
+
+fn compile_reg_expr(e: &E, vars: &mut Vec<String>, written: &mut u8, ops: &mut Vec<RegOp>) -> Option<()> {
+    match e {
+        E::Num(n) => ops.push(RegOp::Push(*n)),
+        E::Var(name, None) => {
+            let r = intern_reg(vars, name)?;
+            ops.push(RegOp::Load(r));
+        }
+        E::Var(_, Some(_)) | E::SubSrc(_) => return None,
+        E::Un(op, x) => {
+            compile_reg_expr(x, vars, written, ops)?;
+            match *op {
+                "+" => {}
+                "-" => ops.push(RegOp::Neg),
+                "!" => ops.push(RegOp::Not),
+                "~" => ops.push(RegOp::BitNot),
+                _ => return None,
+            }
+        }
+        E::Bin("&&", a, b, _) => {
+            compile_reg_expr(a, vars, written, ops)?;
+            let jz = ops.len();
+            ops.push(RegOp::JumpIfZero(0));
+            compile_reg_expr(b, vars, written, ops)?;
+            ops.push(RegOp::Push(0));
+            ops.push(RegOp::Ne);
+            let jmp_end = ops.len();
+            ops.push(RegOp::Jump(0));
+            let false_pc = ops.len() as u32;
+            ops.push(RegOp::Push(0));
+            let end_pc = ops.len() as u32;
+            ops[jz] = RegOp::JumpIfZero(false_pc);
+            ops[jmp_end] = RegOp::Jump(end_pc);
+        }
+        E::Bin("||", a, b, _) => {
+            compile_reg_expr(a, vars, written, ops)?;
+            let jnz = ops.len();
+            ops.push(RegOp::JumpIfNonZero(0));
+            compile_reg_expr(b, vars, written, ops)?;
+            ops.push(RegOp::Push(0));
+            ops.push(RegOp::Ne);
+            let jmp_end = ops.len();
+            ops.push(RegOp::Jump(0));
+            let true_pc = ops.len() as u32;
+            ops.push(RegOp::Push(1));
+            let end_pc = ops.len() as u32;
+            ops[jnz] = RegOp::JumpIfNonZero(true_pc);
+            ops[jmp_end] = RegOp::Jump(end_pc);
+        }
+        E::Bin(op, a, b, _) => {
+            compile_reg_expr(a, vars, written, ops)?;
+            compile_reg_expr(b, vars, written, ops)?;
+            ops.push(bin_to_reg_op(op)?);
+        }
+        E::Assign(op, name, None, rhs, _) => {
+            let r = intern_reg(vars, name)?;
+            *written |= 1u8 << r;
+            if *op == "=" {
+                compile_reg_expr(rhs, vars, written, ops)?;
+                ops.push(RegOp::Store(r));
+            } else {
+                ops.push(RegOp::Load(r));
+                compile_reg_expr(rhs, vars, written, ops)?;
+                ops.push(bin_to_reg_op(&op[..op.len() - 1])?);
+                ops.push(RegOp::Store(r));
+            }
+        }
+        E::Assign(_, _, Some(_), _, _) => return None,
+        E::IncDec(pre, inc, name, None) => {
+            let r = intern_reg(vars, name)?;
+            *written |= 1u8 << r;
+            ops.push(match (*pre, *inc) {
+                (true, true) => RegOp::PreInc(r),
+                (false, true) => RegOp::PostInc(r),
+                (true, false) => RegOp::PreDec(r),
+                (false, false) => RegOp::PostDec(r),
+            });
+        }
+        E::IncDec(_, _, _, Some(_)) => return None,
+        E::Tern(c, a, b) => {
+            compile_reg_expr(c, vars, written, ops)?;
+            let jz = ops.len();
+            ops.push(RegOp::JumpIfZero(0));
+            compile_reg_expr(a, vars, written, ops)?;
+            let jmp_end = ops.len();
+            ops.push(RegOp::Jump(0));
+            let else_pc = ops.len() as u32;
+            compile_reg_expr(b, vars, written, ops)?;
+            let end_pc = ops.len() as u32;
+            ops[jz] = RegOp::JumpIfZero(else_pc);
+            ops[jmp_end] = RegOp::Jump(end_pc);
+        }
+        E::Comma(a, b) => {
+            compile_reg_expr(a, vars, written, ops)?;
+            ops.push(RegOp::Pop);
+            compile_reg_expr(b, vars, written, ops)?;
+        }
+    }
+    Some(())
+}
+
+pub fn try_compile_reg_loop(
+    cond: &Compiled,
+    step: Option<&Compiled>,
+    body: Option<&Compiled>,
+) -> Option<RegLoop> {
+    let mut vars = Vec::new();
+    let mut cond_written = 0u8;
+    let mut iter_written = 0u8;
+    let mut cond_ops = Vec::with_capacity(16);
+    compile_reg_expr(&cond.0, &mut vars, &mut cond_written, &mut cond_ops)?;
+    if cond_ops.len() > 128 {
+        return None;
+    }
+    let step_ops = match step {
+        None => None,
+        Some(c) => {
+            let mut ops = Vec::with_capacity(16);
+            compile_reg_expr(&c.0, &mut vars, &mut iter_written, &mut ops)?;
+            if ops.len() > 128 {
+                return None;
+            }
+            Some(ops)
+        }
+    };
+    let body_ops = match body {
+        None => None,
+        Some(c) => {
+            let mut ops = Vec::with_capacity(16);
+            compile_reg_expr(&c.0, &mut vars, &mut iter_written, &mut ops)?;
+            if ops.len() > 128 {
+                return None;
+            }
+            Some(ops)
+        }
+    };
+    Some(RegLoop { vars, cond_written, iter_written, cond_ops, step_ops, body_ops })
+}
+
+#[inline(always)]
+fn exec_reg_ops(ops: &[RegOp], regs: &mut [i64; 8], stack: &mut [i64; 32]) -> Option<i64> {
+    let mut sp = 0usize;
+    let mut pc = 0usize;
+    let len = ops.len();
+    while pc < len {
+        match ops[pc] {
+            RegOp::Push(n) => {
+                if sp >= 32 { return None; }
+                stack[sp] = n;
+                sp += 1;
+            }
+            RegOp::Load(r) => {
+                if sp >= 32 { return None; }
+                stack[sp] = regs[r as usize];
+                sp += 1;
+            }
+            RegOp::Store(r) => {
+                regs[r as usize] = stack[sp - 1];
+            }
+            RegOp::PreInc(r) => {
+                if sp >= 32 { return None; }
+                let nv = regs[r as usize].wrapping_add(1);
+                regs[r as usize] = nv;
+                stack[sp] = nv;
+                sp += 1;
+            }
+            RegOp::PostInc(r) => {
+                if sp >= 32 { return None; }
+                let ov = regs[r as usize];
+                regs[r as usize] = ov.wrapping_add(1);
+                stack[sp] = ov;
+                sp += 1;
+            }
+            RegOp::PreDec(r) => {
+                if sp >= 32 { return None; }
+                let nv = regs[r as usize].wrapping_sub(1);
+                regs[r as usize] = nv;
+                stack[sp] = nv;
+                sp += 1;
+            }
+            RegOp::PostDec(r) => {
+                if sp >= 32 { return None; }
+                let ov = regs[r as usize];
+                regs[r as usize] = ov.wrapping_sub(1);
+                stack[sp] = ov;
+                sp += 1;
+            }
+            RegOp::Neg => stack[sp - 1] = stack[sp - 1].wrapping_neg(),
+            RegOp::Not => stack[sp - 1] = i64::from(stack[sp - 1] == 0),
+            RegOp::BitNot => stack[sp - 1] = !stack[sp - 1],
+            RegOp::Add => { sp -= 1; stack[sp - 1] = stack[sp - 1].wrapping_add(stack[sp]); }
+            RegOp::Sub => { sp -= 1; stack[sp - 1] = stack[sp - 1].wrapping_sub(stack[sp]); }
+            RegOp::Mul => { sp -= 1; stack[sp - 1] = stack[sp - 1].wrapping_mul(stack[sp]); }
+            RegOp::Div => {
+                sp -= 1;
+                let r = stack[sp];
+                if r == 0 { return None; }
+                stack[sp - 1] = stack[sp - 1].wrapping_div(r);
+            }
+            RegOp::Mod => {
+                sp -= 1;
+                let r = stack[sp];
+                if r == 0 { return None; }
+                stack[sp - 1] = stack[sp - 1].wrapping_rem(r);
+            }
+            RegOp::Pow => {
+                sp -= 1;
+                let r = stack[sp];
+                if r < 0 { return None; }
+                stack[sp - 1] = wrapping_pow_u64(stack[sp - 1], r as u64);
+            }
+            RegOp::Shl => { sp -= 1; stack[sp - 1] = stack[sp - 1].wrapping_shl(stack[sp] as u32); }
+            RegOp::Shr => { sp -= 1; stack[sp - 1] = stack[sp - 1].wrapping_shr(stack[sp] as u32); }
+            RegOp::Lt => { sp -= 1; stack[sp - 1] = i64::from(stack[sp - 1] < stack[sp]); }
+            RegOp::Le => { sp -= 1; stack[sp - 1] = i64::from(stack[sp - 1] <= stack[sp]); }
+            RegOp::Gt => { sp -= 1; stack[sp - 1] = i64::from(stack[sp - 1] > stack[sp]); }
+            RegOp::Ge => { sp -= 1; stack[sp - 1] = i64::from(stack[sp - 1] >= stack[sp]); }
+            RegOp::Eq => { sp -= 1; stack[sp - 1] = i64::from(stack[sp - 1] == stack[sp]); }
+            RegOp::Ne => { sp -= 1; stack[sp - 1] = i64::from(stack[sp - 1] != stack[sp]); }
+            RegOp::BitAnd => { sp -= 1; stack[sp - 1] &= stack[sp]; }
+            RegOp::BitXor => { sp -= 1; stack[sp - 1] ^= stack[sp]; }
+            RegOp::BitOr => { sp -= 1; stack[sp - 1] |= stack[sp]; }
+            RegOp::Pop => sp -= 1,
+            RegOp::Jump(target) => { pc = target as usize; continue; }
+            RegOp::JumpIfZero(target) => {
+                sp -= 1;
+                if stack[sp] == 0 { pc = target as usize; continue; }
+            }
+            RegOp::JumpIfNonZero(target) => {
+                sp -= 1;
+                if stack[sp] != 0 { pc = target as usize; continue; }
+            }
+        }
+        pc += 1;
+    }
+    Some(stack[sp - 1])
+}
+
+/// Run a compiled `RegLoop` over `regs`. Returns `Ok((exit_status, ran_any))` on normal termination,
+/// or `Err((exit_status, ran_any))` with `regs` rolled back to the start of the failing iteration so
+/// the caller can flush `regs` and let the standard evaluator raise the exact Bash diagnostic.
+pub fn run_reg_loop(rl: &RegLoop, regs: &mut [i64; 8]) -> Result<(i32, bool), (i32, bool)> {
+    let mut stack = [0i64; 32];
+    let mut st = 0i32;
+    let mut ran_any = false;
+    loop {
+        let iter_start_regs = *regs;
+        let cv = match exec_reg_ops(&rl.cond_ops, regs, &mut stack) {
+            Some(v) => v,
+            None => {
+                *regs = iter_start_regs;
+                return Err((st, ran_any));
+            }
+        };
+        if cv == 0 {
+            return Ok((st, ran_any));
+        }
+        let bv = match rl.body_ops.as_deref() {
+            None => 0,
+            Some(ops) => match exec_reg_ops(ops, regs, &mut stack) {
+                Some(v) => v,
+                None => {
+                    *regs = iter_start_regs;
+                    return Err((st, ran_any));
+                }
+            },
+        };
+        ran_any = true;
+        st = if bv != 0 { 0 } else { 1 };
+        if let Some(ops) = rl.step_ops.as_deref() {
+            if exec_reg_ops(ops, regs, &mut stack).is_none() {
+                *regs = iter_start_regs;
+                return Err((st, ran_any));
+            }
+        }
+    }
 }
 
 #[cfg(test)]
